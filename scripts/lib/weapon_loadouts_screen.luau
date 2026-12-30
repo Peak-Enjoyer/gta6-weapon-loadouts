@@ -1,4 +1,4 @@
--- The screen of scripts/weapon_loadouts.luau: a list on the left, the live gun on the right.
+-- The screen of scripts/weapon_loadouts.luau: a list on the left, the live view on the right.
 -- Drawn with VISE's own menu kit pieces (ui_kit_draw), so it uses the game's font and buttons.
 -- The game draws at most 400 pieces a frame and every letter is one, so words are kept short.
 --
@@ -8,6 +8,7 @@
 --   rows(page) -> { row ... }      asked again whenever page.dirty is true
 --   on_tab(page, dir), on_back(page), on_alt(page, row), on_extra(page, row), on_hover(page, row)
 --   hints = { { action, word } ... }
+--   long = true   long names: cut where the game draws every letter as a piece of its own
 -- A row: { id, label, value, swatch = { r, g, b }, header = true, dim = true,
 --          accept = fn(row), side = fn(row, dir), kind }
 
@@ -408,7 +409,7 @@ function Screen.new(kit)
 
     -- Drawing ---------------------------------------------------------------
 
-    local function draw_row(row, y, picked, x)
+    local function draw_row(row, y, picked, x, long)
         if row.header then
             text(string.upper(row.label), x + 14, y + 20, 12, "condensed", PINK, nil, W - 28, 1.6)
             return
@@ -420,7 +421,7 @@ function Screen.new(kit)
             shape("chevron_right", right - 16, mid - 9, 18, 18, INK)
             right = right - 24
         end
-        if row.value ~= nil then
+        if row.value ~= nil and (over or picked or not long) then
             local words = tostring(row.value)
             local width = math.min(measure(words, 14, "plain"), 236)
             text(words, right, mid - 7, 14, "plain", picked and INK or SOFT, "right", 236)
@@ -441,7 +442,11 @@ function Screen.new(kit)
             shape("check", left - 4, mid - 10, 20, 20, picked and INK or PINK)
             left = left + 24
         end
-        text(row.label, left, mid - 8, 16, "plain", color, nil, math.max(60, right - left))
+        local label = row.label
+        if long and not over and #label > (picked and 26 or 16) then
+            label = string.sub(label, 1, picked and 24 or 13) .. ".."
+        end
+        text(label, left, mid - 8, 16, "plain", color, nil, math.max(60, right - left))
     end
 
     -- Button hints without the kit's outline: that draws every letter five times.
@@ -461,12 +466,13 @@ function Screen.new(kit)
     end
 
     -- Every category, the current one marked. The game's own drawing has room for fewer letters.
-    local function draw_column(strip, a, open)
+    local function draw_column(strip, a, open, long)
         local left, high = X + 14, 52
         local first, last = 1, #strip.names
         if not over then
-            first = math.clamp(strip.at - 2, 1, math.max(1, #strip.names - 4))
-            last = math.min(#strip.names, first + 4)
+            local most = long and 3 or 4
+            first = math.clamp(strip.at - 2, 1, math.max(1, #strip.names - most))
+            last = math.min(#strip.names, first + most)
         end
         Draw.set_alpha(a * open * open)
         local w = button("tab_left", left, 180)
@@ -499,7 +505,7 @@ function Screen.new(kit)
         shape("fade_down", 0, 0, WIDTH, 210, { 13, 13, 21, 0.75 })
         shape("fade_right", X + W - 60, 0, 230, 1080, BACK)
         if page.strip ~= nil then
-            draw_column(page.strip, a, math.clamp(self.column / COLUMN, 0, 1))
+            draw_column(page.strip, a, math.clamp(self.column / COLUMN, 0, 1), page.long)
         end
         local x = X + self.slide * self.slide_dir * 46 - (1 - a) * 40
         Draw.set_alpha(a * (1 - self.slide * 0.75))
@@ -535,7 +541,7 @@ function Screen.new(kit)
             local y = TOP + row.y - self.scroll
             local h = row.header and HEAD or ROW
             if y >= TOP - 14 and y + h <= BOTTOM + 14 then
-                draw_row(row, y, i == self.at, x)
+                draw_row(row, y, i == self.at, x, page.long)
             end
         end
         local window = BOTTOM - TOP
@@ -565,7 +571,11 @@ function Screen.new(kit)
             end
         end
         if on_top then
-            draw_hints(page.hints or { { "accept", "Select" }, { "back", "Back" } })
+            local hints = page.hints or { { "accept", "Select" }, { "back", "Back" } }
+            if page.long and not over and hints[1][1] == "tab_right" and page.strip ~= nil then
+                hints = table.move(hints, 2, #hints, 1, {}) -- its buttons stand above the categories already
+            end
+            draw_hints(hints)
         end
         self.pieces = Draw.count()
         Draw.set_alpha(1)

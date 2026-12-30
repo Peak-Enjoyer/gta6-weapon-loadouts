@@ -1,16 +1,18 @@
--- Weapon Loadout Manager v2.5
+-- IVY v3.0: weapon loadouts and clothes in one menu
 -- For LMB 0.9.1 + VISE 1.2.1 (game build 1.0.2.1). Offline story mode only.
 --
--- Open and close: F6, or LB + D-pad right on the controller.
---   Up / down      move                    Left / right   change a part, or look at the next gun
---   A / Enter      load, open, choose      B / Backspace  back
---   X / Space      options, remove         Y / F          back to standard parts
---   LB, RB / Q, E  tabs                    Right stick / J, L, I, K   turn the gun
+-- Open and close: F6, or RB + D-pad right on the controller. Pick Weapon Loadouts or Clothes.
+--   Up / down, W / S     move              Left / right, A / D   change a part or a colour, next gun
+--   A / Enter            choose, wear      B / Backspace / Esc   back
+--   X / Space            options, take off Y / F                 standard parts, other style
+--   LB, RB / Q, E        tabs, categories  Right stick / J, L, I, K   turn
 --   Triggers / Page Up, Page Down   zoom
 --
--- Loadouts are saved in scripts/.data/weapon_loadouts.json (VISE writes it, one file per script).
--- Needs these files in scripts/lib: weapon_loadouts_data, weapon_loadouts_view, weapon_loadouts_screen.
--- To remove the mod, delete this file and those three.
+-- Loadouts and outfits are saved in scripts/.data/weapon_loadouts.json (VISE writes it, one file per
+-- script, named after the script: keep this file's name or the saved ones are not found).
+-- Needs these files in scripts/lib: weapon_loadouts_data, weapon_loadouts_view, weapon_loadouts_screen,
+-- wardrobe_data, wardrobe_dress, wardrobe_view, wardrobe_pages.
+-- To remove the mod, delete this file and those seven.
 
 ---------------------------------------------------------------------------
 -- Settings you can change
@@ -18,9 +20,8 @@
 
 local MENU_KEY = "F6"           -- any VISE key name, for example "F9" or "HOME"
 -- Controller buttons held together; the menu's own setting picks one. D-pad left opens the emote wheel.
-local MENU_PADS = { { "RB", "DPAD_RIGHT" }, { "LB", "DPAD_DOWN" }, { "LB", "DPAD_UP" }, { "RB", "DPAD_DOWN" } }
--- Always works too, unless VISE's own menu takes it: that is VISE's fixed shortcut.
-local SHARED_PAD = { "LB", "DPAD_RIGHT" }
+-- Taken by others: LB + right and RB + left (VISE's menu), RB + down (the shared Mods list).
+local MENU_PADS = { { "RB", "DPAD_RIGHT" }, { "LB", "DPAD_DOWN" }, { "LB", "DPAD_UP" } }
 local MAX_LOADOUTS = 10
 local MAX_NAME = 24             -- longest loadout name
 local LIMITS = { long = 2, hand = 2, melee = 1 } -- what the game lets you carry
@@ -1123,16 +1124,21 @@ end
 ---------------------------------------------------------------------------
 
 local Screen = require("weapon_loadouts_screen")
+local Input = require("ui_kit_input")
 local UI = nil
+local hub, home = nil, nil           -- the IVY page, and the first page of the loadouts
+local scene = nil                    -- "guns", "clothes" or nil: which live view is on
+local Wardrobe = nil                 -- the clothes, or nil when they could not be started
 local screen = nil
 local keyboard = nil                 -- the open text field, or nil
 local notice = { text = nil, till = 0 }
 local save_at = nil                  -- small changes are saved a moment later, together
 local typed_until = 0                -- the game's own keys rest until then
 
--- While a name is typed nothing else may react to the keys. The emulator makes P and Esc the Menu
+-- While the menu is open the game may not react to the buttons and keys: no shooting, no phone, no
+-- pause, no map, no camera, no car. The emulator makes P and Esc the Menu
 -- button (pause, map), M the View button, V the camera, X the shoulder, G a throw, 0-9 weapon slots.
-local TYPING_BLOCK = {
+local MENU_BLOCK = {
     0xE0C80020, 0x02CE8F24, 0x1AB89562, 0x2FA915F5, 0xD7AF56A0, -- weapon slots 1 to 5
     0x9805D715, 0x3D0C19EC, 0x1C559F2E, 0xA14BA1FC, 0x9DA42644, -- 6 to 0
 }
@@ -1152,7 +1158,7 @@ for name in string.gmatch([[
     VEH_PLANE_THROTTLE_UP VEH_PLANE_THROTTLE_DOWN VEH_PLANE_YAW_LEFT VEH_PLANE_YAW_RIGHT
     VEH_PUSHBIKE_PEDAL VEH_PUSHBIKE_PEDAL_ALT VEH_PUSHBIKE_FRONT_BRAKE VEH_PUSHBIKE_SPRINT VEH_PUSHBIKE_JUMP VEH_PUSHBIKE_BELL
 ]], "%S+") do
-    TYPING_BLOCK[#TYPING_BLOCK + 1] = vise.joaat("INPUT_" .. name)
+    MENU_BLOCK[#MENU_BLOCK + 1] = vise.joaat("INPUT_" .. name)
 end
 
 local info_cache, info_count = {}, 0
@@ -1205,6 +1211,19 @@ local function is_typing()
     return keyboard ~= nil and UI.is_open(keyboard)
 end
 
+-- W, A, S, D and Esc also work in the menu, but not while they type a name.
+local walk_keys = nil
+local function set_walk_keys(on)
+    if walk_keys ~= on then
+        walk_keys = on
+        Input.bind("up", on and { "UP", "W" } or { "UP" })
+        Input.bind("down", on and { "DOWN", "S" } or { "DOWN" })
+        Input.bind("left", on and { "LEFT", "A" } or { "LEFT" })
+        Input.bind("right", on and { "RIGHT", "D" } or { "RIGHT" })
+        Input.bind("back", on and { "BACK", "ESCAPE" } or { "BACK" })
+    end
+end
+
 -- Asks for a name until it is a free, non-empty one. done(name)
 -- The kit's name keyboard with other buttons: A only presses the marked key, X deletes, Y is a
 -- space and RB is done. Typed letters come first: the emulator turns many keys into buttons too.
@@ -1235,7 +1254,17 @@ local function pad_buttons(kb)
     return kb
 end
 
-local function ask_name(title, value, except, done)
+-- list: the entries whose names are taken, the loadouts when nil.
+local function ask_name(title, value, except, done, list)
+    local function is_taken(name)
+        for _, entry in ipairs(list or loadouts) do
+            if entry ~= except and string.lower(entry.name) == string.lower(name) then
+                return true
+            end
+        end
+        return false
+    end
+    set_walk_keys(false)
     keyboard = pad_buttons(UI.keyboard({
         title = title,
         value = value or "",
@@ -1243,11 +1272,28 @@ local function ask_name(title, value, except, done)
         on_done = function(text)
             local name = clean_name(text)
             if name == nil then
-                ask_name("Type a name first", "", except, done)
-            elseif name_taken(name, except) then
-                ask_name("That name is taken", name, except, done)
+                ask_name("Type a name first", "", except, done, list)
+            elseif is_taken(name) then
+                ask_name("That name is taken", name, except, done, list)
             else
                 done(name)
+            end
+        end,
+    }))
+    UI.focus(keyboard)
+end
+
+-- For a search: any words, nothing typed closes it.
+local function ask_text(title, value, done)
+    set_walk_keys(false)
+    keyboard = pad_buttons(UI.keyboard({
+        title = title,
+        value = value,
+        max = MAX_NAME,
+        on_done = function(text)
+            local words = clean_name(text)
+            if words ~= nil then
+                done(words)
             end
         end,
     }))
@@ -1277,6 +1323,9 @@ end
 
 local function preview_tick(dt)
     View.panel, View.center = Screen.share(screen.column), Screen.center(screen.column)
+    if scene ~= "guns" then
+        show_at = nil
+    end
     if show_at ~= nil and clock >= show_at then
         show_at = nil
         local info = info_of(shown.item)
@@ -1287,10 +1336,21 @@ local function preview_tick(dt)
     local turn = pad("RX") + (down("L") and 1 or 0) - (down("J") and 1 or 0)
     local lean = -pad("RY") + (down("K") and 1 or 0) - (down("I") and 1 or 0)
     local closer = pad("RT") - pad("LT") + (down("PAGEUP") and 1 or 0) - (down("PAGEDOWN") and 1 or 0)
-    View.input(math.clamp(turn, -1, 1), math.clamp(lean, -1, 1), math.clamp(closer, -1, 1), dt)
+    if scene == "guns" then
+        View.input(math.clamp(turn, -1, 1), math.clamp(lean, -1, 1), math.clamp(closer, -1, 1), dt)
+    elseif scene == "clothes" then
+        Wardrobe.input(math.clamp(turn, -1, 1), math.clamp(-lean, -1, 1), math.clamp(closer, -1, 1), dt)
+    end
 end
 
 local function screen_info()
+    if scene == "clothes" then
+        local info = Wardrobe.info()
+        if notice.text ~= nil and clock < notice.till then
+            info.note = notice.text
+        end
+        return info
+    end
     if notice.text ~= nil and clock < notice.till then
         return { title = shown.item and weapon_name(shown.item) or nil, note = notice.text, count = shown.count, at = shown.at }
     end
@@ -1485,10 +1545,44 @@ local function pad_name()
     return table.concat(words, " + ")
 end
 
-local shared_at = nil                -- when LB + right was pressed
 local vise_menu_at = -math.huge      -- when VISE's own menu was last seen open
 
-local home = nil
+-- Starts one of the live views and stops the other.
+local function set_scene(name)
+    if scene == name then
+        return
+    end
+    if scene == "guns" then
+        View.close()
+        shown.item, show_at = nil, nil
+    elseif scene == "clothes" then
+        Wardrobe.close()
+    end
+    scene = name
+    if name == "guns" then
+        View.aspect, View.panel = Screen.layout()
+        View.open()
+        shown.item = nil
+    end
+end
+
+local function open_guns(dir)
+    set_scene("guns")
+    -- Always start on a loadout, the last one looked at, so a gun is on the screen at once.
+    if type(home.last) ~= "table" then
+        home.last = nil
+    end
+    screen:go(home, dir)
+    if catalog == nil then
+        add_job(ensure_catalog)
+    end
+end
+
+local function open_clothes(dir)
+    set_scene("clothes")
+    Wardrobe.open(dir)
+end
+
 local gun_at = {} -- loadout -> which of its guns is shown
 
 local function show_loadout(loadout, dir)
@@ -1541,12 +1635,12 @@ local function take_snapshot(done)
 end
 
 -- A yes / no question on the list itself, so the gun stays in view.
-local function ask(from, title, note, yes, done)
+local function ask(from, title, note, yes, done, no)
     screen:go({
         title = title, note = note,
         rows = function()
             return {
-                { id = "no", label = "Keep It", accept = function() screen:go(from, -1) end },
+                { id = "no", label = no or "Keep It", accept = function() screen:go(from, -1) end },
                 { id = "yes", label = yes, accept = done },
             }
         end,
@@ -1978,6 +2072,7 @@ local function save_current()
     take_snapshot(function(shot)
         if not screen.is_open then
             screen:open()
+            open_guns(0)
         end
         ask_name("Name this loadout", free_name("Loadout " .. (#loadouts + 1)), nil, function(name)
             local loadout = { name = name, weapons = shot.weapons, hand = shot.hand }
@@ -1991,7 +2086,7 @@ end
 
 home = {
     title = "Loadouts", note = "Left and right look at each gun",
-    hints = { { "accept", "Load" }, { "alt", "Options" }, { "btn_rs", "Turn" }, { "back", "Close" } },
+    hints = { { "accept", "Load" }, { "alt", "Options" }, { "btn_rs", "Turn" }, { "back", "Back" } },
     rows = function()
         local rows = {}
         for _, loadout in ipairs(loadouts) do
@@ -2047,24 +2142,12 @@ home = {
         end
         rows[#rows + 1] = { id = "backdrop", label = "Background", value = View.BACKDROPS[View.backdrop].name,
             accept = function() change_backdrop(nil, 1) end, side = change_backdrop }
-        local function change_pad(_, dir)
-            pick_pad((pad_at - 1 + (dir or 1)) % #MENU_PADS + 1)
-            pcall(vise.storage.set, "shortcut", pad_at)
-            home.dirty = true
-        end
-        rows[#rows + 1] = { id = "pad", label = "Controller Shortcut", value = pad_name(), accept = function() change_pad(nil, 1) end,
-            side = change_pad }
-        if View.aspect > 1.9 then
-            local function widen()
-                Screen.wide = not Screen.wide
-                pcall(vise.storage.set, "full_width", Screen.wide)
-                View.aspect, View.panel = Screen.layout()
-                home.dirty = true
-            end
-            rows[#rows + 1] = { id = "wide", label = "Ultrawide Layout", value = Screen.wide and "Full Width" or "Centered",
-                accept = widen, side = widen }
-        end
         return rows
+    end,
+    on_back = function()
+        set_scene(nil)
+        hub.keep = "guns"
+        screen:go(hub, -1)
     end,
     on_hover = function(_, picked)
         if picked ~= nil and picked.loadout ~= nil then
@@ -2078,6 +2161,44 @@ home = {
     end,
 }
 
+-- The page the shortcut opens.
+hub = {
+    title = "IVY", note = "Pick a menu",
+    hints = { { "accept", "Open" }, { "back", "Close" } },
+    rows = function()
+        local rows = {
+            { id = "guns", label = "Weapon Loadouts", value = #loadouts .. " saved", accept = function() open_guns(1) end },
+            { id = "clothes", label = "Clothes", value = Wardrobe ~= nil and #Wardrobe.outfits .. " saved" or "Not available", dim = Wardrobe == nil,
+                accept = function()
+                    if Wardrobe ~= nil then
+                        open_clothes(1)
+                    else
+                        tell("The clothes could not be started. See vise.log.")
+                    end
+                end },
+            { header = true, label = "Settings" },
+        }
+        local function change_pad(_, dir)
+            pick_pad((pad_at - 1 + (dir or 1)) % #MENU_PADS + 1)
+            pcall(vise.storage.set, "shortcut", pad_at)
+            hub.dirty = true
+        end
+        rows[#rows + 1] = { id = "pad", label = "Controller Shortcut", value = pad_name(), accept = function() change_pad(nil, 1) end,
+            side = change_pad }
+        if View.aspect > 1.9 then
+            local function widen()
+                Screen.wide = not Screen.wide
+                pcall(vise.storage.set, "full_width", Screen.wide)
+                View.aspect, View.panel = Screen.layout()
+                hub.dirty = true
+            end
+            rows[#rows + 1] = { id = "wide", label = "Ultrawide Layout", value = Screen.wide and "Full Width" or "Centered",
+                accept = widen, side = widen }
+        end
+        return rows
+    end,
+}
+
 local function build_menu()
     local kit = require("ui_kit")
     local ok, wide = pcall(vise.storage.get, "full_width")
@@ -2087,29 +2208,21 @@ local function build_menu()
     screen.on_input = preview_tick
     screen.on_opened = function()
         View.aspect, View.panel = Screen.layout()
-        View.open()
-        shown.item = nil
-        -- Always start on a loadout, the last one looked at, so a gun is on the screen at once.
+        set_walk_keys(true)
         if screen.page == home then
             local last = screen:row()
             home.last = last and last.id
         end
-        if type(home.last) ~= "table" then
-            home.last = nil
-        end
         screen.page = nil
-        screen:go(home, 0)
-        if catalog == nil then
-            add_job(ensure_catalog)
-        end
+        screen:go(hub, 0)
         if temp_crashed then
             temp_crashed = false
             tell("Parts you don't own are off: the game closed while they were tried.", 8)
         end
     end
     screen.on_closed = function()
-        View.close()
-        shown.item, show_at = nil, nil
+        set_scene(nil)
+        set_walk_keys(false)
         if save_at ~= nil then
             store()
         end
@@ -2119,7 +2232,7 @@ local function build_menu()
     local got, at = pcall(vise.storage.get, "shortcut")
     pick_pad(got and type(at) == "number" and MENU_PADS[at] ~= nil and at or 1)
     kit.mods_pad = nil -- no controller buttons for the Mods list: LB + RB belongs to the weapon wheel
-    kit.register("Weapon Loadouts", screen, { desc = "Save, build and load weapon loadouts." })
+    kit.register("IVY", screen, { desc = "Weapon loadouts and clothes." })
     kit.open_with(function()
         if is_typing() then
             return -- a name is being typed
@@ -2129,9 +2242,6 @@ local function build_menu()
             screen:open()
         end
     end, { key = MENU_KEY, pad = menu_pad })
-    kit.open_with(function()
-        shared_at = vise.perf.now_ms()
-    end, { pad = SHARED_PAD })
     UI = kit
 end
 
@@ -2142,12 +2252,29 @@ end
 read_loadouts()
 read_temp_setting()
 
+local clothes_ok, clothes_problem = pcall(function()
+    local made = require("wardrobe_pages")({
+        screen = function() return screen end,
+        tell = tell, ask = ask, ask_name = ask_name, ask_text = ask_text, clean_name = clean_name,
+        leave = function()
+            set_scene(nil)
+            hub.keep = "clothes"
+            screen:go(hub, -1)
+        end,
+    })
+    made.read_file()
+    Wardrobe = made
+end)
+if not clothes_ok then
+    log("no clothes: " .. tostring(clothes_problem))
+end
+
 -- On an ultrawide screen the menu is drawn here (see lib/weapon_loadouts_screen.luau). Closed, it returns at once.
 pcall(vise.ui.on_hud, function()
     Screen.paint()
 end)
 
--- A page in VISE's own menu: Extensions & Custom Menus > Weapon Loadouts.
+-- A page in VISE's own menu, as a second way in: Extensions & Custom Menus > IVY.
 local Bridge = nil
 local open_wanted = false
 local listed, last_click, next_poll = nil, nil, 0
@@ -2157,22 +2284,28 @@ pcall(vise.ui.on_menu, function()
 end)
 
 local function list_in_vise()
-    local names = {}
+    local names, looks = {}, {}
     for i, loadout in ipairs(loadouts) do
         names[i] = loadout.name
     end
-    local now = table.concat(names, "\n")
+    for i, outfit in ipairs(Wardrobe ~= nil and Wardrobe.outfits or {}) do
+        looks[i] = outfit.name
+    end
+    local now = table.concat(names, "\n") .. "\1" .. table.concat(looks, "\n")
     if now == listed then
         return
     end
     listed = now
-    local items = { { id = "open", type = "action", label = "Open Weapon Loadouts",
-        description = "Build, preview and load your loadouts. Opens as soon as this menu is closed." } }
+    local items = { { id = "open", type = "action", label = "Open IVY",
+        description = "Weapon loadouts and clothes. Opens as soon as this menu is closed." } }
     for i, name in ipairs(names) do
         items[i + 1] = { id = "load_" .. i, type = "action", label = "Load: " .. name, description = "Swap your weapons for this loadout." }
     end
-    vise.menu.sync(Bridge.encode_json({ menus = { { id = "weapon_loadouts", title = "Weapon Loadouts",
-        description = "Your weapon loadouts, with a live preview.", items = items } } }))
+    for i, name in ipairs(looks) do
+        items[#items + 1] = { id = "wear_" .. i, type = "action", label = "Wear: " .. name, description = "Put this outfit on." }
+    end
+    vise.menu.sync(Bridge.encode_json({ menus = { { id = "weapon_loadouts", title = "IVY",
+        description = "Your weapon loadouts and outfits.", items = items } } }))
 end
 
 local function start_vise_page()
@@ -2191,10 +2324,13 @@ local function vise_page_tick()
             local click = Bridge.parse_command(raw)
             if click ~= nil and click.menu_id == "weapon_loadouts" then
                 local at = tonumber(string.match(click.item_id, "^load_(%d+)$"))
+                local look = tonumber(string.match(click.item_id, "^wear_(%d+)$"))
                 if click.item_id == "open" then
                     open_wanted = true
                 elseif at ~= nil and loadouts[at] ~= nil and #jobs == 0 then
                     start_load(loadouts[at])
+                elseif look ~= nil and Wardrobe ~= nil and Wardrobe.outfits[look] ~= nil then
+                    Wardrobe.wear_now(Wardrobe.outfits[look])
                 end
             end
         end
@@ -2206,7 +2342,6 @@ local function menus_tick()
     local now = vise.perf.now_ms()
     local theirs = now - vise_menu_at < 250
     if theirs then
-        shared_at = nil
         if screen.is_open and not is_typing() then
             UI.close_all()
         end
@@ -2214,13 +2349,6 @@ local function menus_tick()
         open_wanted = false
         if not UI.busy() then
             screen:open()
-        end
-    elseif shared_at ~= nil and now - shared_at > 300 then
-        shared_at = nil
-        if not UI.busy() then
-            screen:open()
-        elseif screen.is_open and not is_typing() then
-            UI.close_all()
         end
     end
 end
@@ -2257,6 +2385,9 @@ vise.on_tick(function(dt)
     elseif typed_until > clock and (vise.input.is_down("ESCAPE") or vise.input.is_down("RETURN")) then
         typed_until = clock + 0.4
     end
+    if screen.is_open and typed_until <= clock then
+        set_walk_keys(true)
+    end
     if Bridge ~= nil then
         ok, problem = pcall(vise_page_tick)
         if not ok then
@@ -2267,13 +2398,26 @@ vise.on_tick(function(dt)
     menus_tick()
     if vise.native.available() then
         View.tick(dt)
+        if Wardrobe ~= nil then
+            ok, problem = pcall(Wardrobe.tick, dt, Screen.center(screen.column), View.aspect)
+            if not ok then
+                pcall(Wardrobe.stop)
+                Wardrobe = nil
+                log("clothes stopped: " .. tostring(problem))
+                if scene == "clothes" then
+                    scene = nil
+                    screen:go(hub, 0)
+                end
+                tell("Something went wrong with the clothes. See vise.log.")
+            end
+        end
         if UI.busy() then
             for _, control in ipairs(EXTRA_BLOCK) do
                 call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, control, false)
             end
         end
-        if typed_until > clock then
-            for _, control in ipairs(TYPING_BLOCK) do
+        if screen.is_open or typed_until > clock then
+            for _, control in ipairs(MENU_BLOCK) do
                 call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, control, false)
             end
         end
@@ -2315,9 +2459,12 @@ vise.on_unload(function(reason)
     end
     if reason ~= "shutdown" then
         pcall(View.close)
+        if Wardrobe ~= nil then
+            pcall(Wardrobe.stop)
+        end
     end
     jobs, temporary = {}, {}
 end)
 
-log("v2.5 loaded, " .. plural(#loadouts, "loadout") .. ", menu " .. MENU_KEY
+log("v3.0 loaded, " .. plural(#loadouts, "loadout") .. ", " .. plural(Wardrobe ~= nil and #Wardrobe.outfits or 0, "outfit") .. ", menu " .. MENU_KEY
     .. (UI ~= nil and " or " .. table.concat(menu_pad, " + ") or ""))
