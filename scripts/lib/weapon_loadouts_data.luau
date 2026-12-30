@@ -313,10 +313,123 @@ local NAMES = {
     ["7834603F"] = "-~Unnamed Throwable",
 }
 
+
+-- What each colour and finish looks like, measured on a real gun in the running game.
+Data.COLORS = {
+    ["Aluminum"] = { 233, 233, 233 },
+    ["Antique"] = { 227, 197, 108 },
+    ["Battleship"] = { 161, 150, 136 },
+    ["Brick"] = { 188, 77, 71 },
+    ["Cobalt"] = { 106, 138, 195 },
+    ["Coyote"] = { 178, 144, 88 },
+    ["Dark Bronze"] = { 147, 114, 75 },
+    ["Dirt"] = { 159, 133, 94 },
+    ["Dune"] = { 197, 174, 144 },
+    ["Engine"] = { 111, 101, 89 },
+    ["Foliage"] = { 131, 136, 97 },
+    ["Galaxy"] = { 91, 94, 118 },
+    ["Glacier"] = { 199, 220, 220 },
+    ["Gull"] = { 197, 185, 170 },
+    ["Iron"] = { 176, 160, 143 },
+    ["Lake"] = { 146, 163, 172 },
+    ["Light Bronze"] = { 168, 143, 92 },
+    ["Military"] = { 103, 93, 70 },
+    ["Panther"] = { 79, 70, 61 },
+    ["Plum"] = { 116, 81, 99 },
+    ["Ranger"] = { 115, 110, 87 },
+    ["Raspberry"] = { 216, 129, 141 },
+    ["Red Fox"] = { 232, 147, 73 },
+    ["Sapphire"] = { 85, 86, 89 },
+    ["Shark"] = { 128, 117, 110 },
+    ["Sierra"] = { 190, 159, 112 },
+    ["Stealth"] = { 93, 81, 71 },
+    ["Sunset"] = { 235, 126, 65 },
+    ["Teal"] = { 121, 163, 151 },
+    ["Titanium"] = { 222, 218, 215 },
+    ["Tungsten"] = { 209, 199, 179 },
+    ["Wasabi"] = { 185, 199, 81 },
+    ["Woodland"] = { 103, 100, 72 },
+}
+
+Data.FINISHES = {
+    ["Black Oxide Treatment (Matte)"] = { 101, 95, 69 },
+    ["Bluing Treatment (Polished)"] = { 53, 54, 79 },
+    ["Brass Plating (Matte)"] = { 227, 218, 158 },
+    ["Brass Plating (Polished)"] = { 158, 145, 104 },
+    ["Brass Plating (Satin)"] = { 192, 185, 125 },
+    ["Bronze Plating (Matte)"] = { 226, 209, 162 },
+    ["Bronze Plating (Polished)"] = { 154, 132, 108 },
+    ["Bronze Plating (Satin)"] = { 189, 169, 129 },
+    ["Browning Treatment (Matte)"] = { 103, 83, 67 },
+    ["Chrome Plating (Polished)"] = { 156, 160, 193 },
+    ["Coatrez Gloss"] = { 102, 113, 90 },
+    ["Coatrez Matte"] = { 112, 104, 102 },
+    ["Coatrez Metallic"] = { 202, 195, 190 },
+    ["Copper Plating (Matte)"] = { 233, 209, 180 },
+    ["Copper Plating (Polished)"] = { 165, 131, 126 },
+    ["Copper Plating (Satin)"] = { 198, 169, 148 },
+    ["Dark (Oiled)"] = { 92, 58, 36 },
+    ["Dark (Varnished)"] = { 92, 58, 36 },
+    ["Extra Dark (Oiled)"] = { 58, 38, 26 },
+    ["Extra Dark (Varnished)"] = { 58, 38, 26 },
+    ["Glydon Coating (Gloss)"] = { 181, 171, 158 },
+    ["Glydon Coating (Matte)"] = { 212, 204, 186 },
+    ["Gold Plating (Matte)"] = { 236, 213, 121 },
+    ["Gold Plating (Polished)"] = { 169, 137, 71 },
+    ["Gold Plating (Satin)"] = { 201, 176, 87 },
+    ["Hard Anodized Coating (Matte)"] = { 118, 103, 99 },
+    ["Iridescent Coating (Satin)"] = { 68, 106, 72 },
+    ["Light (Oiled)"] = { 188, 138, 88 },
+    ["Light (Varnished)"] = { 188, 138, 88 },
+    ["Natural (Oiled)"] = { 150, 98, 58 },
+    ["Natural (Varnished)"] = { 150, 98, 58 },
+    ["Nickel Boron Coating (Polished)"] = { 155, 145, 142 },
+    ["Oxalate Treatment (Matte)"] = { 83, 70, 64 },
+    ["Polymer Dye"] = { 96, 96, 92 },
+    ["Red (Oiled)"] = { 142, 50, 34 },
+    ["Red (Varnished)"] = { 142, 50, 34 },
+    ["Stainless Steel (Matte)"] = { 218, 214, 213 },
+    ["Stainless Steel (Polished)"] = { 138, 135, 158 },
+    ["Stainless Steel (Satin)"] = { 173, 172, 176 },
+    ["Teclak Coating (Matte)"] = { 94, 79, 71 },
+    ["Titanium Nitride Coating (Polished)"] = { 141, 109, 22 },
+}
+
+-- The parts of a gun that take a finish and a colour of their own: { finish slot, colour slot, name }.
+-- Seen in the game: which slot paints what was checked on several guns.
+local REGIONS = {
+    { 0x6C9AA1B6, 0x02474CD2, "Body" },
+    { 0xCB1BAF9F, 0x45302DEC, "Main Metal" },
+    { 0x79F7931E, 0x197D1EB0, "Bolt and Chamber" },
+    { 0x3DAD1679, 0xAA5F82D3, "Small Parts" },
+    { 0xCF468D2A, 0x8D89D952, "Frame and Grip" },
+    { 0xC312A58A, 0x9D70DBEB, "Stock and Grips" },
+    { 0x8CF182E6, 0, "Wood" },
+}
+Data.WRAP = 0x06FF21B4
+-- Sorted by their names. A wrap that is in no group goes under "Other".
+Data.WRAP_GROUPS = {
+    { "Forest Camo", "Autumn Stencil Camo|Black Woodland Camo|Classic Jungle Camo|Coniferous Forest|Duck Hunter Camo|Fallout Forest Camo|Huntsman|Jungle Camo|Leaf Stencil|Marsh Hunter|Midwestern Forest|Seaweed Camo|Summer Stencil Camo|Summer Woodland Camo|Swamp Camo|Wildwood|Woodland Camo" },
+    { "Desert Camo", "Badlands|Desert Camo|Digital Desert Camo|Dune Camo|Safari Camo|Sandy Storm" },
+    { "Urban & Night Camo", "Blue Hexagon Camo|Classic Urban Camo|Deepwater Camo|Dusk Camo|Midnight Camo|Midnight City Camo|Mono Dusk Camo|Mono Flecktarn|Mono Tiger Stripe Camo|Night Camo|Orange Urban Camo|Two-Tone Urban Camo|Underground Camo|Urban Camo" },
+    { "Other Camo", "Fashion Camo|Geometric Camo|Gritty Camo|Multitarn Camo|Muted Fashion Camo|Pink Camo|Pink Classic Camo|Ragged Camo|Splinter Camo|Star Camo|Stencil Camo" },
+    { "Animals", "Bottom Feeder|Cobweb|Cottonmouth|Dead Candy Fish|Disco Cat|Dragon Skin|Electric Cheetah|Giraffe Print|Jaguar|Leonida Watersnake|Manatees|ORCA|Ratface|Raven|Sea Krait|Serpent|Urban Zebra" },
+    { "Patterns", "Black Dazzle|Caution Tape|Chalk Stripes|Dazzle Me|Earned Stripes|Gold Topo Map|Hexagons|Kaleidoscope|Maze|Pink Topo Map|Restless|Rugged Geometry|Sharp Lines|Spot On" },
+    { "Tropical & Nature", "Into The Wild|Jungle Fever|Jungle Party|Oasis|Spring is Coming|Tropical|Veg Patch|Vice City Sunset|Vintage Floral" },
+    { "Patriotic", "American Angels|American Frontier|Born to be Free|Defenders|Elite Force|Motherland|Prestige|Protecting Your Rights|We The People" },
+    { "Dark & Dangerous", "Bang Bang|Battle Storm|Behind Bars|Blood Marks|Blood Moon|Bullet Proof|Infected|Narcos|Santo Capra|Triggered|We Bite Back|Zero Day" },
+    { "Street & Neon", "Abstract Paint Job|Back to Basics|Game Room|Golden Shower|Neon Burst|Neon Pop|Off-Road|Sessanta Nove|Sticky|Tagged|The OG|Thrillbilly|To Space and Beyond|Urban Legend|Wet Dream|Zaza" },
+    { "Transparent", "Transparent Camo|Transparent Hacked|Transparent Mischief|Transparent Tropical" },
+}
+Data.COVERAGE = 0xE52C5697
+local HIDDEN = { [0xEE5C0DB9] = true } -- 54 wrap options that change nothing on the gun
+
 local function palette(index)
-    local options = {}
+    local options, used = {}, {}
     for hash, name in string.gmatch(PALETTES[index] or "", "(%x+)~([^;]*)") do
-        options[#options + 1] = { item = tonumber(hash, 16), name = name }
+        used[name] = (used[name] or 0) + 1
+        options[#options + 1] = { item = tonumber(hash, 16), name = used[name] > 1 and name .. " " .. used[name] or name,
+            plain = name }
     end
     return options
 end
@@ -371,6 +484,45 @@ function Data.weapon(weapon)
                 finish = finish == "1",
                 options = options,
             }
+        end
+    end
+    -- The three groups the menu shows.
+    local by_slot, attachments, regions = {}, {}, {}
+    for _, slot in ipairs(out.slots) do
+        by_slot[slot.slot] = slot
+        if not slot.finish and #slot.options > 1 then
+            attachments[#attachments + 1] = slot
+        end
+    end
+    for _, region in ipairs(REGIONS) do
+        local finish, color = by_slot[region[1]], by_slot[region[2]]
+        if finish ~= nil and #finish.options > 0 then
+            local name = region[3]
+            if region[1] == 0xCB1BAF9F and by_slot[0x6C9AA1B6] ~= nil then
+                name = "Magazine and Extras"
+            elseif region[1] == 0xC312A58A and by_slot[0xCF468D2A] ~= nil then
+                name = "Other Polymer"
+            end
+            if color ~= nil and #color.options == 0 then
+                color = nil
+            end
+            regions[#regions + 1] = { name = name, finish = finish, color = color }
+        end
+    end
+    out.by_slot, out.attachments, out.regions = by_slot, attachments, regions
+    out.wrap, out.coverage = by_slot[Data.WRAP], by_slot[Data.COVERAGE]
+    if out.wrap ~= nil and #out.wrap.options == 0 then
+        out.wrap = nil
+    end
+    if out.coverage ~= nil then
+        out.coverage.options = {
+            { item = 0x290D3A59, name = "Whole Gun" },
+            { item = 0xA994BB62, name = "Attachments Only" },
+        }
+    end
+    for i = #out.slots, 1, -1 do
+        if HIDDEN[out.slots[i].slot] or #out.slots[i].options == 0 then
+            table.remove(out.slots, i)
         end
     end
     return out

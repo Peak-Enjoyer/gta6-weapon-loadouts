@@ -1,18 +1,26 @@
--- Weapon Loadout Manager v1.0
+-- Weapon Loadout Manager v2.5
 -- For LMB 0.9.1 + VISE 1.2.1 (game build 1.0.2.1). Offline story mode only.
 --
--- F6 opens and closes the menu. Arrows move, Enter picks, Backspace goes back, Space opens a
--- loadout's options. The menu is also in the shared Mods list (F7).
+-- Open and close: F6, or LB + D-pad right on the controller.
+--   Up / down      move                    Left / right   change a part, or look at the next gun
+--   A / Enter      load, open, choose      B / Backspace  back
+--   X / Space      options, remove         Y / F          back to standard parts
+--   LB, RB / Q, E  tabs                    Right stick / J, L, I, K   turn the gun
+--   Triggers / Page Up, Page Down   zoom
 --
 -- Loadouts are saved in scripts/.data/weapon_loadouts.json (VISE writes it, one file per script).
--- Needs scripts/lib/weapon_loadouts_data.luau. To remove the mod, delete both .luau files.
+-- Needs these files in scripts/lib: weapon_loadouts_data, weapon_loadouts_view, weapon_loadouts_screen.
+-- To remove the mod, delete this file and those three.
 
 ---------------------------------------------------------------------------
 -- Settings you can change
 ---------------------------------------------------------------------------
 
 local MENU_KEY = "F6"           -- any VISE key name, for example "F9" or "HOME"
-local MENU_PAD = nil            -- or controller buttons, for example { "LB", "DPAD_LEFT" }
+-- Controller buttons held together; the menu's own setting picks one. D-pad left opens the emote wheel.
+local MENU_PADS = { { "RB", "DPAD_RIGHT" }, { "LB", "DPAD_DOWN" }, { "LB", "DPAD_UP" }, { "RB", "DPAD_DOWN" } }
+-- Always works too, unless VISE's own menu takes it: that is VISE's fixed shortcut.
+local SHARED_PAD = { "LB", "DPAD_RIGHT" }
 local MAX_LOADOUTS = 10
 local MAX_NAME = 24             -- longest loadout name
 local LIMITS = { long = 2, hand = 2, melee = 1 } -- what the game lets you carry
@@ -23,6 +31,7 @@ local ALLOW_IN_MISSIONS = false -- missions have an inventory of their own: load
 ---------------------------------------------------------------------------
 
 local Data = require("weapon_loadouts_data")
+local View = require("weapon_loadouts_view")
 
 local FRAME_BUDGET_MS = 1.5     -- most time a job may use per frame
 local WEAPON_LOCKER = 0x7A2BBA25
@@ -322,7 +331,11 @@ local temp_crashed = false
 local function read_temp_setting()
     local ok, state = pcall(vise.storage.get, "temp_parts")
     state = ok and state or nil
-    if state == "testing" then
+    local known, at = pcall(vise.storage.get, "temp_at")
+    if state == "testing" and known and type(at) == "number" and vise.perf.now_ms() >= at then
+        -- The clock starts at zero with the game, so this is the same game: the script was only updated.
+        pcall(vise.storage.set, "temp_parts", nil)
+    elseif state == "testing" then
         temp_parts, temp_crashed = false, true
         pcall(vise.storage.set, "temp_parts", "off")
         log("the game closed during the first try of temporary parts: switched off")
@@ -677,23 +690,15 @@ local function is_on(object, part)
     return call("WEAPON::_IS_WEAPON_MOD_ON_WEAPON_OBJECT", "h,u32->b", object, part) == true
 end
 
--- The game's list layout: how many at +0x08, 4 bytes each at +0x10, the items from +0x28.
-local function part_list(parts)
-    local items = {}
-    for _, item in pairs(parts) do
-        items[#items + 1] = item
+-- The game keeps the old part when a slot is taken, so that one comes off first.
+local function put_on(object, item, parts)
+    local info = Data.weapon(item)
+    for slot, part in pairs(parts) do
+        local entry = info ~= nil and info.by_slot[slot] or nil
+        if not is_on(object, part) then
+            View.swap(object, entry ~= nil and View.part_in(object, entry) or nil, part)
+        end
     end
-    local b = buffer.create(0x28 + 4 * #items + 16)
-    buffer.writeu32(b, 0x08, #items)
-    buffer.writeu32(b, 0x10, 4)
-    for i, item in ipairs(items) do
-        buffer.writeu32(b, 0x28 + 4 * (i - 1), item)
-    end
-    return b
-end
-
-local function put_on(object, parts)
-    call("WEAPON::_ADD_WEAPON_OBJECT_COMPONENTS", "h,buf->b", object, part_list(parts))
 end
 
 local function take_in_hand(ped, item)
@@ -720,6 +725,7 @@ local function add_temporary(ped, weapon, id, parts)
         return 0
     end
     if not temp_proven then
+        pcall(vise.storage.set, "temp_at", vise.perf.now_ms())
         pcall(vise.storage.set, "temp_parts", "testing")
         pause(800) -- time for the note to reach the disk before the first try
         object = gun_object(ped)
@@ -728,7 +734,7 @@ local function add_temporary(ped, weapon, id, parts)
             return 0
         end
     end
-    put_on(object, parts)
+    put_on(object, weapon.item, parts)
     pause(temp_proven and 150 or 1000)
     if not temp_proven then
         temp_proven = true
@@ -762,9 +768,13 @@ local function keep_temporary()
         return
     end
     local object = gun_object(ped)
-    local _, first = next(entry.parts)
-    if object ~= nil and first ~= nil and not is_on(object, first) then
-        put_on(object, entry.parts)
+    if object ~= nil then
+        for _, part in pairs(entry.parts) do
+            if not is_on(object, part) then
+                put_on(object, entry.item, entry.parts)
+                break
+            end
+        end
     end
 end
 
@@ -1084,7 +1094,10 @@ local function load_loadout(loadout)
     if temporary_count > 0 then
         text = text .. " " .. plural(temporary_count, "part") .. " fitted for now."
     end
-    if missing_count > 0 then
+    if missing_count > 0 and not temp_parts then
+        text = text .. " " .. plural(missing_count, "custom part")
+            .. " left off: turn on Fit Parts I Don't Own in the menu."
+    elseif missing_count > 0 then
         text = text .. " " .. plural(missing_count, "part") .. " not fitted: you do not own " .. (missing_count == 1 and "it." or "them.")
     end
     log(text)
@@ -1109,11 +1122,57 @@ end
 -- Menu
 ---------------------------------------------------------------------------
 
+local Screen = require("weapon_loadouts_screen")
 local UI = nil
-local main_menu = nil
-local keyboard = nil -- the open text field, or nil
+local screen = nil
+local keyboard = nil                 -- the open text field, or nil
+local notice = { text = nil, till = 0 }
+local save_at = nil                  -- small changes are saved a moment later, together
+local typed_until = 0                -- the game's own keys rest until then
+
+-- While a name is typed nothing else may react to the keys. The emulator makes P and Esc the Menu
+-- button (pause, map), M the View button, V the camera, X the shoulder, G a throw, 0-9 weapon slots.
+local TYPING_BLOCK = {
+    0xE0C80020, 0x02CE8F24, 0x1AB89562, 0x2FA915F5, 0xD7AF56A0, -- weapon slots 1 to 5
+    0x9805D715, 0x3D0C19EC, 0x1C559F2E, 0xA14BA1FC, 0x9DA42644, -- 6 to 0
+}
+for name in string.gmatch([[
+    FRONTEND_PAUSE FRONTEND_PAUSE_ALTERNATE FRONTEND_SELECT FRONTEND_MAP GAME_MENU_PAUSE GAME_MENU_MAP
+    PAUSE PAUSE_MENU MAP OPEN_MAP SHOW_MAP MAP_POI RADAR RADAR_MODE CYCLE_RADAR_MODE EXPAND_RADAR REVEAL_HUD
+    MULTIPLAYER_INFO HUD_SPECIAL PHONE OPEN_PHONE INTERACTION_MENU PLAYER_MENU CHARACTER_WHEEL OPEN_WHEEL_MENU
+    NEXT_CAMERA SWITCH_CAMERA SWITCH_SHOULDER LOOK_BEHIND VEH_CIN_CAM VEH_NEXT_CAMERA VEH_LOOK_BEHIND
+    QUICK_THROW_AIM DETONATE THROW_GRENADE RELOAD DIVE COVER DUCK JUMP SPRINT ENTER CONTEXT CONTEXT_SECONDARY TALK
+    ATTACK ATTACK2 ATTACK_ALTERNATE MELEE_ATTACK MELEE_ATTACK_ALTERNATE MELEE_BLOCK
+    SPECIAL_ABILITY SPECIAL_ABILITY_SECONDARY SELECT_WEAPON SELECT_NEXT_WEAPON SELECT_PREV_WEAPON
+    HUD_QUICK_SELECT_NEXT_ITEM HUD_QUICK_SELECT_PREV_ITEM MOVE_LEFT_ONLY MOVE_RIGHT_ONLY MOVE_UP_ONLY MOVE_DOWN_ONLY
+    PARACHUTE_BRAKE_LEFT PARACHUTE_BRAKE_RIGHT PARACHUTE_DETACH
+    VEH_EXIT VEH_HANDBRAKE VEH_HORN VEH_HEADLIGHT VEH_HEADLIGHT_NEXT VEH_RADIO_WHEEL VEH_NEXT_RADIO VEH_PREV_RADIO
+    VEH_CAR_ACCELERATE VEH_CAR_BRAKE VEH_BOAT_BRAKE VEH_OAR_DRIVEN_BOAT_ACCELERATE VEH_UNDOCK_FROM_ACCELERATE
+    VEH_UNDOCK_FROM_REVERSE VEH_CAR_ATTACK VEH_CAR_AIM VEH_FLY_THROTTLE_DOWN VEH_FLY_YAW_LEFT VEH_FLY_YAW_RIGHT
+    VEH_PLANE_THROTTLE_UP VEH_PLANE_THROTTLE_DOWN VEH_PLANE_YAW_LEFT VEH_PLANE_YAW_RIGHT
+    VEH_PUSHBIKE_PEDAL VEH_PUSHBIKE_PEDAL_ALT VEH_PUSHBIKE_FRONT_BRAKE VEH_PUSHBIKE_SPRINT VEH_PUSHBIKE_JUMP VEH_PUSHBIKE_BELL
+]], "%S+") do
+    TYPING_BLOCK[#TYPING_BLOCK + 1] = vise.joaat("INPUT_" .. name)
+end
+
+local info_cache, info_count = {}, 0
+local function info_of(item)
+    local info = info_cache[item]
+    if info == nil then
+        if info_count > 16 then
+            info_cache, info_count = {}, 0
+        end
+        info = Data.weapon(item) or false
+        info_cache[item], info_count = info, info_count + 1
+    end
+    return info or nil
+end
 
 local function tell(text, seconds)
+    notice.text, notice.till = text, clock + (seconds or 5)
+    if screen ~= nil and screen.is_open then
+        return -- shown on the menu itself
+    end
     local ok, shown = false, false
     if UI ~= nil then
         ok, shown = pcall(UI.notify, text, { seconds = seconds or 5 })
@@ -1126,6 +1185,7 @@ end
 -- Saves, and tells `done_text` when it worked. VISE refuses every write for the whole session when
 -- it found the save file damaged, so that the file is not lost.
 local function store(done_text)
+    save_at = nil
     if save_loadouts() then
         if done_text ~= nil then
             tell(done_text)
@@ -1137,9 +1197,8 @@ local function store(done_text)
     return false
 end
 
-local function go(from, to)
-    to.parent = from
-    UI.replace(from, to)
+local function store_soon()
+    save_at = clock + 0.8
 end
 
 local function is_typing()
@@ -1147,8 +1206,37 @@ local function is_typing()
 end
 
 -- Asks for a name until it is a free, non-empty one. done(name)
+-- The kit's name keyboard with other buttons: A only presses the marked key, X deletes, Y is a
+-- space and RB is done. Typed letters come first: the emulator turns many keys into buttons too.
+local function pad_buttons(kb)
+    local Input, Parts = UI.input, UI.parts
+    local update, draw, on_done = kb.update, kb.draw, kb.on_done
+    kb.update = function(self, dt)
+        local space, done = Input.pressed("extra"), Input.pressed("tab_right")
+        Input.consume("extra")
+        Input.consume("tab_right")
+        local stay = update(self, dt)
+        if stay and self.quiet <= 0 then -- quiet: a real key was pressed a moment ago
+            if space then
+                self:type(" ")
+            elseif done then
+                on_done(self.value)
+                return false
+            end
+        end
+        return stay
+    end
+    kb.draw = function(self, on_top)
+        draw(self, false)
+        if on_top then
+            Parts.hints({ { "accept", "Type" }, { "alt", "Delete" }, { "extra", "Space" }, { "tab_right", "Done" }, { "back", "Cancel" } })
+        end
+    end
+    return kb
+end
+
 local function ask_name(title, value, except, done)
-    keyboard = UI.keyboard({
+    keyboard = pad_buttons(UI.keyboard({
         title = title,
         value = value or "",
         max = MAX_NAME,
@@ -1162,223 +1250,268 @@ local function ask_name(title, value, except, done)
                 done(name)
             end
         end,
-    })
+    }))
     UI.focus(keyboard)
 end
 
-local function find_slot(info, slot)
-    for _, entry in ipairs(info ~= nil and info.slots or {}) do
-        if entry.slot == slot then
-            return entry
+---------------------------------------------------------------------------
+-- What the 3D preview shows
+---------------------------------------------------------------------------
+
+local shown = { item = nil, parts = {}, note = nil, at = 0, count = 0 }
+local show_at = nil -- a new gun is asked for a moment after the highlight stops on it
+
+local function preview(item, parts, kind, note)
+    local new_gun = shown.item ~= item
+    shown.item, shown.parts, shown.note = item, parts or {}, note
+    View.focus(kind)
+    if item == nil then
+        show_at = nil
+    elseif new_gun then
+        show_at = clock + 0.14
+    elseif show_at == nil then
+        local info = info_of(item)
+        View.show(item, shown.parts, info and info.slots)
+    end
+end
+
+local function preview_tick(dt)
+    View.panel, View.center = Screen.share(screen.column), Screen.center(screen.column)
+    if show_at ~= nil and clock >= show_at then
+        show_at = nil
+        local info = info_of(shown.item)
+        View.show(shown.item, shown.parts, info and info.slots)
+    end
+    local pad = vise.input.pad_axis
+    local down = vise.input.is_down
+    local turn = pad("RX") + (down("L") and 1 or 0) - (down("J") and 1 or 0)
+    local lean = -pad("RY") + (down("K") and 1 or 0) - (down("I") and 1 or 0)
+    local closer = pad("RT") - pad("LT") + (down("PAGEUP") and 1 or 0) - (down("PAGEDOWN") and 1 or 0)
+    View.input(math.clamp(turn, -1, 1), math.clamp(lean, -1, 1), math.clamp(closer, -1, 1), dt)
+end
+
+local function screen_info()
+    if notice.text ~= nil and clock < notice.till then
+        return { title = shown.item and weapon_name(shown.item) or nil, note = notice.text, count = shown.count, at = shown.at }
+    end
+    if shown.item == nil then
+        return nil
+    end
+    local note, state = shown.note, View.state()
+    if state == "loading" or show_at ~= nil then
+        note = "Loading ..."
+    elseif state == "failed" then
+        note = "The game cannot show this one"
+    elseif View.message ~= nil then
+        note = View.message
+    end
+    return { title = weapon_name(shown.item), note = note, count = shown.count, at = shown.at }
+end
+
+---------------------------------------------------------------------------
+-- Parts, finishes and colours
+---------------------------------------------------------------------------
+
+-- The standard part of a slot, or nil when it comes empty.
+local function standard_of(slot)
+    for _, option in ipairs(slot.options) do
+        if option.default then
+            return option
         end
     end
     return nil
 end
 
-local function part_count(weapon)
-    local info, n = Data.weapon(weapon.item), 0
-    for slot, item in pairs(weapon.parts) do
-        local entry = find_slot(info, slot)
-        local standard = info ~= nil and slot == info.base_slot
-        for _, option in ipairs(entry ~= nil and entry.options or {}) do
-            standard = standard or (option.item == item and option.default == true)
+local function option_of(slot, item)
+    for _, option in ipairs(slot.options) do
+        if option.item == item then
+            return option
         end
-        if not standard then
+    end
+    return nil
+end
+
+-- What a slot can hold, "as it comes" first.
+local function choices(slot)
+    local standard = standard_of(slot)
+    local list = { { item = nil, name = standard and standard.name or (slot.finish and "Original" or "None") } }
+    for _, option in ipairs(slot.options) do
+        if option ~= standard then
+            list[#list + 1] = option
+        end
+    end
+    return list
+end
+
+-- The wraps of a slot by group: { { name, list = { option ... } } ... }.
+local wrap_groups = {}
+local function groups_of(slot)
+    if wrap_groups[slot] ~= nil then
+        return wrap_groups[slot]
+    end
+    local group_of, groups, by_name = {}, {}, {}
+    for _, entry in ipairs(Data.WRAP_GROUPS) do
+        for name in string.gmatch(entry[2], "[^|]+") do
+            group_of[name] = entry[1]
+        end
+        by_name[entry[1]] = { name = entry[1], list = {} }
+        groups[#groups + 1] = by_name[entry[1]]
+    end
+    local other = { name = "Other", list = {} }
+    for _, option in ipairs(slot.options) do
+        local group = by_name[group_of[option.plain or option.name] or ""] or other
+        group.list[#group.list + 1] = option
+    end
+    groups[#groups + 1] = other
+    for i = #groups, 1, -1 do
+        if #groups[i].list == 0 then
+            table.remove(groups, i)
+        end
+    end
+    wrap_groups[slot] = groups
+    return groups
+end
+
+-- Where a wrap is: its group and its place in it.
+local function find_wrap(groups, item)
+    for g, group in ipairs(groups) do
+        for i, option in ipairs(group.list) do
+            if option.item == item then
+                return g, i
+            end
+        end
+    end
+    return nil, nil
+end
+
+local last_group = 1                 -- the group of wraps looked at last
+
+local function region_of(info, slot)
+    for _, region in ipairs(info.regions) do
+        if region.color == slot or region.finish == slot then
+            return region
+        end
+    end
+    return nil
+end
+
+-- A colour needs paint under it, so picking one on bare metal also adds a matte coat.
+local function paint_of(region)
+    for _, name in ipairs({ "Coatrez Matte", "Polymer Dye", "Coatrez Gloss" }) do
+        for _, option in ipairs(region.finish.options) do
+            if (option.plain or option.name) == name then
+                return option.item
+            end
+        end
+    end
+    return nil
+end
+
+local function set_part(info, parts, slot, item)
+    local standard = standard_of(slot)
+    if standard ~= nil and standard.item == item then
+        item = nil
+    end
+    parts[slot.slot] = item
+    local region = slot.finish and region_of(info, slot) or nil
+    if region ~= nil and region.color ~= nil then
+        if slot == region.color and item ~= nil and parts[region.finish.slot] == nil then
+            parts[region.finish.slot] = paint_of(region)
+        elseif slot == region.finish and item == nil then
+            parts[region.color.slot] = nil
+        end
+    elseif info.wrap ~= nil and info.coverage ~= nil and slot == info.wrap and item == nil then
+        parts[info.coverage.slot] = nil
+    end
+end
+
+local function swatch_of(slot, item, is_color)
+    local option = item ~= nil and option_of(slot, item) or nil
+    if option == nil then
+        return nil
+    end
+    local name = option.plain or option.name
+    return is_color and Data.COLORS[name] or not is_color and Data.FINISHES[name] or nil
+end
+
+local function name_in(slot, item)
+    if item == nil then
+        return choices(slot)[1].name
+    end
+    local option = option_of(slot, item)
+    return option ~= nil and option.name or part_name(nil, item)
+end
+
+local function count_changes(weapon)
+    local info, n = info_of(weapon.item), 0
+    if info == nil then
+        return 0
+    end
+    for _, slot in ipairs(info.slots) do
+        local item = weapon.parts[slot.slot]
+        local standard = standard_of(slot)
+        if item ~= nil and not (standard ~= nil and standard.item == item) then
             n = n + 1
         end
     end
     return n
 end
 
--- One slot: every part, colour or camo that fits it.
-local function open_slot(from, weapon, slot)
-    local standard = nil
-    for _, option in ipairs(slot.options) do
-        if option.default then
-            standard = option
-        end
-    end
-    local rows, used = {}, {}
-    local function pick(item)
-        return function(menu)
-            weapon.parts[slot.slot] = item
-            store()
-            UI.replace(menu, from)
-        end
-    end
-    local now = weapon.parts[slot.slot]
-    local plain = now == nil or (standard ~= nil and now == standard.item)
-    rows[1] = UI.action(standard ~= nil and standard.name .. " (standard)" or "Nothing", pick(nil),
-        { id = "none", badge = plain and "Selected" or nil })
-    if not plain then
-        local known = false
-        for _, option in ipairs(slot.options) do
-            known = known or option.item == now
-        end
-        if not known then
-            rows[2] = UI.action(part_name(nil, now), pick(now), { id = hex(now), badge = "Selected" })
-        end
-    end
-    for _, option in ipairs(slot.options) do
-        if option ~= standard then
-            used[option.name] = (used[option.name] or 0) + 1
-            local name = option.name .. (used[option.name] > 1 and " " .. used[option.name] or "")
-            rows[#rows + 1] = UI.action(name, pick(option.item),
-                { id = hex(option.item), badge = option.item == now and "Selected" or nil })
-        end
-    end
-    local menu = UI.menu(slot.kind, rows, { footer = weapon_name(weapon.item) .. ". Q and E jump a page." })
-    if not plain then
-        menu:select(hex(now))
-    end
-    go(from, menu)
+local function changes_text(weapon)
+    local n = count_changes(weapon)
+    return n > 0 and plural(n, "change") or "Standard"
 end
 
--- One weapon of a loadout: its slots. Backspace goes to `back_to`, or where it was opened from.
-local function open_weapon(from, loadout, weapon, back_to)
-    local info = Data.weapon(weapon.item)
-    local menu = nil
-    local function rows()
-        local out = {}
-        local function section(title, finish)
-            local first = true
-            for _, slot in ipairs(info ~= nil and info.slots or {}) do
-                if slot.finish == finish and (#slot.options > 0 or weapon.parts[slot.slot] ~= nil) then
-                    if first then
-                        out[#out + 1] = UI.header(title)
-                        first = false
-                    end
-                    local item, text = weapon.parts[slot.slot], "Nothing"
-                    if item ~= nil then
-                        text = part_name(slot, item)
-                    else
-                        for _, option in ipairs(slot.options) do
-                            if option.default then
-                                text = option.name
-                            end
-                        end
-                    end
-                    out[#out + 1] = UI.action(slot.kind, function(shown)
-                        open_slot(shown, weapon, slot)
-                    end, { id = hex(slot.slot), badge = text })
-                end
-            end
-        end
-        section("Attachments", false)
-        section("Colors and camos", true)
-        if #out == 0 then
-            out[1] = UI.info("This weapon has no parts to change")
-        end
-        out[#out + 1] = UI.header("Weapon")
-        if info ~= nil then
-            out[#out + 1] = UI.action("Back to Standard Parts", function(shown)
-                weapon.parts = {}
-                store()
-                shown:set_rows(rows())
-            end, { id = "reset" })
-        end
-        out[#out + 1] = UI.action("Remove From Loadout", function(shown)
-            for i, entry in ipairs(loadout.weapons) do
-                if entry == weapon then
-                    table.remove(loadout.weapons, i)
-                    break
-                end
-            end
-            if loadout.hand == weapon.item then
-                loadout.hand = nil
-            end
-            store()
-            UI.replace(shown, shown.parent)
-        end, { id = "remove" })
-        return out
+---------------------------------------------------------------------------
+-- Pages
+---------------------------------------------------------------------------
+
+-- The controller shortcut. The kit keeps this very table, so a change counts at once.
+local menu_pad, pad_at = {}, 1
+local function pick_pad(at)
+    pad_at = at
+    table.clear(menu_pad)
+    for i, name in ipairs(MENU_PADS[at]) do
+        menu_pad[i] = name
     end
-    menu = UI.menu(weapon_name(weapon.item), {}, {
-        footer = loadout.name,
-        on_open = function(self)
-            self:set_rows(rows())
-        end,
-    })
-    go(from, menu)
-    menu.parent = back_to or from
 end
 
-local function open_weapon_list(from, edit_menu, loadout, category)
-    local rows = {}
-    for _, entry in ipairs(catalog or {}) do
-        if entry.category == category then
-            local has = false
-            for _, weapon in ipairs(loadout.weapons) do
-                has = has or weapon.item == entry.item
-            end
-            rows[#rows + 1] = UI.action(entry.name, function(shown)
-                local same_kind = 0
-                for _, weapon in ipairs(loadout.weapons) do
-                    if weapon.item == entry.item then
-                        open_weapon(shown, loadout, weapon, edit_menu)
-                        return
-                    end
-                    local other = by_item[weapon.item]
-                    if other ~= nil and other.kind == entry.kind then
-                        same_kind = same_kind + 1
-                    end
-                end
-                local limit = LIMITS[entry.kind]
-                if limit ~= nil and same_kind >= limit then
-                    local what = entry.kind == "long" and "long gun" or entry.kind == "hand" and "handgun" or "melee weapon"
-                    tell("You can only carry " .. plural(limit, what) .. ". Remove one from the loadout first.")
-                    return
-                end
-                local weapon = { item = entry.item, parts = {} }
-                loadout.weapons[#loadout.weapons + 1] = weapon
-                store()
-                open_weapon(shown, loadout, weapon, edit_menu)
-            end, { id = hex(entry.item), badge = has and "In loadout" or nil })
-        end
+local PAD_WORDS = { DPAD_UP = "Up", DPAD_DOWN = "Down", DPAD_LEFT = "Left", DPAD_RIGHT = "Right" }
+local function pad_name()
+    local words = {}
+    for i, name in ipairs(menu_pad) do
+        words[i] = PAD_WORDS[name] or name
     end
-    local menu = UI.menu(category, rows, { footer = loadout.name .. ". Q and E jump a page." })
-    go(from, menu)
+    return table.concat(words, " + ")
 end
 
-local function open_categories(from, loadout)
-    if catalog == nil then
-        tell("Still reading the weapon list. Try again in a moment.")
+local shared_at = nil                -- when LB + right was pressed
+local vise_menu_at = -math.huge      -- when VISE's own menu was last seen open
+
+local home = nil
+local gun_at = {} -- loadout -> which of its guns is shown
+
+local function show_loadout(loadout, dir)
+    local n = #loadout.weapons
+    shown.count, shown.at = n, 0
+    if n == 0 then
+        preview(nil)
         return
     end
-    local counts = {}
-    for _, entry in ipairs(catalog) do
-        counts[entry.category] = (counts[entry.category] or 0) + 1
+    local i = math.clamp(gun_at[loadout] or 1, 1, n)
+    if dir ~= nil then
+        i = (i - 1 + dir) % n + 1
     end
-    local rows = {}
-    for _, category in ipairs(CATEGORIES) do
-        if counts[category] ~= nil then
-            rows[#rows + 1] = UI.action(category, function(shown)
-                open_weapon_list(shown, from, loadout, category)
-            end, { id = category, badge = tostring(counts[category]) })
-        end
-    end
-    go(from, UI.menu("Add Weapon", rows, { footer = loadout.name }))
+    gun_at[loadout], shown.at = i, i
+    preview(loadout.weapons[i].item, loadout.weapons[i].parts, nil, changes_text(loadout.weapons[i]))
 end
 
-local function open_editor(from, loadout)
-    local menu = UI.menu("Edit Loadout", {}, {
-        footer = loadout.name,
-        on_open = function(self)
-            local rows = { UI.action("Add Weapon", function(shown)
-                open_categories(shown, loadout)
-            end, { id = "add" }), UI.header("Weapons") }
-            for _, weapon in ipairs(loadout.weapons) do
-                local n = part_count(weapon)
-                rows[#rows + 1] = UI.action(weapon_name(weapon.item), function(shown)
-                    open_weapon(shown, loadout, weapon)
-                end, { id = hex(weapon.item), badge = n > 0 and plural(n, "change") or "Standard" })
-            end
-            if #loadout.weapons == 0 then
-                rows[#rows + 1] = UI.info("No weapons yet")
-            end
-            self:set_rows(rows)
-        end,
-    })
-    go(from, menu)
+local function is_full()
+    if #loadouts >= MAX_LOADOUTS then
+        tell("All " .. MAX_LOADOUTS .. " loadouts are used. Delete or overwrite one first.")
+        return true
+    end
+    return false
 end
 
 local function start_load(loadout)
@@ -1407,75 +1540,470 @@ local function take_snapshot(done)
     end
 end
 
-local function open_options(from, loadout)
-    local menu = UI.menu(loadout.name, {
-        UI.action("Load", function()
-            start_load(loadout)
-        end),
-        UI.action("Edit Weapons and Parts", function(shown)
-            open_editor(shown, loadout)
-        end),
-        UI.action("Overwrite With Current Gear", function()
-            UI.confirm("Overwrite Loadout?", "\"" .. loadout.name .. "\" will be replaced by what you carry now.", function(yes)
-                if yes then
-                    take_snapshot(function(shot)
-                        loadout.weapons, loadout.hand = shot.weapons, shot.hand
-                        store("\"" .. loadout.name .. "\" now has " .. plural(#shot.weapons, "weapon") .. ".")
-                    end)
-                end
-            end)
-        end),
-        UI.action("Rename", function(shown)
-            ask_name("Rename loadout", loadout.name, loadout, function(name)
-                loadout.name = name
-                shown.title = name
-                store()
-            end)
-        end),
-        UI.action("Delete", function(shown)
-            UI.confirm("Delete Loadout?", "\"" .. loadout.name .. "\" will be gone for good. Your weapons stay.", function(yes)
-                if yes then
-                    for i, entry in ipairs(loadouts) do
-                        if entry == loadout then
-                            table.remove(loadouts, i)
-                            break
-                        end
-                    end
-                    store()
-                    UI.replace(shown, main_menu)
-                end
-            end)
-        end),
-    })
-    go(from, menu)
+-- A yes / no question on the list itself, so the gun stays in view.
+local function ask(from, title, note, yes, done)
+    screen:go({
+        title = title, note = note,
+        rows = function()
+            return {
+                { id = "no", label = "Keep It", accept = function() screen:go(from, -1) end },
+                { id = "yes", label = yes, accept = done },
+            }
+        end,
+        on_back = function() screen:go(from, -1) end,
+    }, 1)
 end
 
-local function is_full()
-    if #loadouts >= MAX_LOADOUTS then
-        tell("All " .. MAX_LOADOUTS .. " loadouts are used. Delete or overwrite one first.")
-        return true
+-- Every wrap, one group at a time, with the groups in a column of their own.
+local function open_wraps(from, weapon, slot)
+    local info, groups = info_of(weapon.item), groups_of(slot)
+    local now = weapon.parts[slot.slot]
+    local names, counts = {}, {}
+    for i, group in ipairs(groups) do
+        names[i], counts[i] = group.name, #group.list
     end
-    return false
+    local at = find_wrap(groups, now) or math.min(last_group, #groups)
+    local page
+    page = {
+        title = "Wraps", note = weapon_name(weapon.item), keep = now ~= nil and hex(now) or nil,
+        strip = { names = names, counts = counts, at = at },
+        hints = { { "tab_right", "Category" }, { "accept", "Choose" }, { "alt", "Remove Wrap" }, { "back", "Undo" } },
+        rows = function(self)
+            local rows = {}
+            for i, option in ipairs(groups[self.strip.at].list) do
+                rows[i] = {
+                    id = hex(option.item), label = option.name, item = option.item, mark = option.item == now,
+                    place = i .. " of " .. #groups[self.strip.at].list,
+                    accept = function()
+                        set_part(info, weapon.parts, slot, option.item)
+                        store()
+                        screen:go(from, -1)
+                    end,
+                }
+            end
+            return rows
+        end,
+        on_tab = function(self, dir)
+            self.strip.at = (self.strip.at - 1 + dir) % #names + 1
+            last_group = self.strip.at
+            self.last = nil
+            screen:go(self, dir)
+        end,
+        on_hover = function(_, row)
+            if row ~= nil then
+                local parts = table.clone(weapon.parts)
+                set_part(info, parts, slot, row.item)
+                preview(weapon.item, parts, nil, row.label .. ", " .. row.place)
+            end
+        end,
+        on_alt = function()
+            set_part(info, weapon.parts, slot, nil)
+            store()
+            screen:go(from, -1)
+        end,
+        on_back = function() screen:go(from, -1) end,
+    }
+    last_group = at
+    screen:go(page, 1)
 end
 
-local function refresh_main()
-    local rows = {
-        UI.action("Save Current Loadout", function()
-            if is_full() then
+-- Every choice of one slot. The gun changes as the highlight moves; Back puts it as it was.
+local function open_choices(from, weapon, slot, title, kind, is_color)
+    local info = info_of(weapon.item)
+    local now = weapon.parts[slot.slot]
+    local standard = standard_of(slot)
+    if standard ~= nil and standard.item == now then
+        now = nil
+    end
+    local page = {
+        title = title, note = weapon_name(weapon.item), keep = now ~= nil and hex(now) or "none",
+        hints = { { "accept", "Choose" }, { "back", "Undo" } },
+        rows = function()
+            local rows = {}
+            local known = now == nil
+            local function add(option)
+                known = known or option.item == now
+                rows[#rows + 1] = {
+                    id = option.item ~= nil and hex(option.item) or "none", label = option.name, item = option.item,
+                    mark = option.item == now, swatch = swatch_of(slot, option.item, is_color),
+                    accept = function()
+                        set_part(info, weapon.parts, slot, option.item)
+                        store()
+                        screen:go(from, -1)
+                    end,
+                }
+            end
+            local list = choices(slot)
+            add(list[1])
+            if now ~= nil and option_of(slot, now) == nil then
+                add({ item = now, name = part_name(nil, now) })
+            end
+            for i = 2, #list do
+                add(list[i])
+            end
+            return rows
+        end,
+        on_hover = function(_, row)
+            if row ~= nil then
+                local parts = table.clone(weapon.parts)
+                set_part(info, parts, slot, row.item)
+                preview(weapon.item, parts, kind, row.label)
+            end
+        end,
+        on_back = function() screen:go(from, -1) end,
+    }
+    screen:go(page, 1)
+end
+
+-- One gun: parts, colours and wraps in tabs. Left and right change a row at once.
+local function open_workbench(from, loadout, weapon)
+    local info = info_of(weapon.item)
+    local page = nil
+    local names, builders = {}, {}
+
+    local function row(slot, label, kind, is_color, title)
+        local item = weapon.parts[slot.slot]
+        return {
+            id = hex(slot.slot), label = label, value = name_in(slot, item), swatch = swatch_of(slot, item, is_color), kind = kind,
+            side = function(_, dir)
+                local list, at = choices(slot), 1
+                for i, option in ipairs(list) do
+                    if option.item == weapon.parts[slot.slot] then
+                        at = i
+                    end
+                end
+                set_part(info, weapon.parts, slot, list[(at - 1 + dir) % #list + 1].item)
+                store_soon()
+                page.dirty = true
+                preview(weapon.item, weapon.parts, kind, name_in(slot, weapon.parts[slot.slot]))
+            end,
+            accept = function()
+                open_choices(page, weapon, slot, title or label, kind, is_color)
+            end,
+        }
+    end
+
+    if info ~= nil and #info.attachments > 0 then
+        names[#names + 1] = "Parts"
+        builders[#builders + 1] = function(rows)
+            for _, slot in ipairs(info.attachments) do
+                rows[#rows + 1] = row(slot, slot.kind, slot.kind, false)
+            end
+        end
+    end
+    if info ~= nil and #info.regions > 0 then
+        names[#names + 1] = "Colors"
+        builders[#builders + 1] = function(rows)
+            for _, region in ipairs(info.regions) do
+                rows[#rows + 1] = { header = true, label = region.name }
+                if region.color ~= nil then
+                    rows[#rows + 1] = row(region.color, "Color", nil, true, region.name .. " Color")
+                end
+                rows[#rows + 1] = row(region.finish, "Finish", nil, false, region.name .. " Finish")
+            end
+        end
+    end
+    if info ~= nil and info.wrap ~= nil then
+        names[#names + 1] = "Wraps"
+        builders[#builders + 1] = function(rows)
+            local groups = groups_of(info.wrap)
+            local g, i = find_wrap(groups, weapon.parts[info.wrap.slot])
+            last_group = math.min(g or last_group, #groups)
+            local group = groups[last_group]
+            local function wear(which, place)
+                last_group = which
+                local option = groups[which].list[place]
+                set_part(info, weapon.parts, info.wrap, option.item)
+                store_soon()
+                page.dirty = true
+                preview(weapon.item, weapon.parts, nil, option.name .. ", " .. place .. " of " .. #groups[which].list)
+            end
+            local function all()
+                open_wraps(page, weapon, info.wrap)
+            end
+            rows[#rows + 1] = { id = "group", label = "Category", value = group.name, accept = all, side = function(_, dir)
+                wear((last_group - 1 + dir) % #groups + 1, 1)
+            end }
+            rows[#rows + 1] = { id = "wrap", label = "Wrap", value = name_in(info.wrap, weapon.parts[info.wrap.slot]), accept = all,
+                side = function(_, dir)
+                    wear(last_group, i ~= nil and (i - 1 + dir) % #group.list + 1 or dir > 0 and 1 or #group.list)
+                end }
+            if info.coverage ~= nil and weapon.parts[info.wrap.slot] ~= nil then
+                local cover = row(info.coverage, "Covers", nil, false)
+                if weapon.parts[info.coverage.slot] == nil then
+                    cover.value = "Body Only"
+                end
+                rows[#rows + 1] = cover
+            end
+        end
+    end
+
+    local hints = { { "tab_right", "Tab" }, { "accept", "All" }, { "extra", "Standard" }, { "btn_rs", "Turn" }, { "back", "Done" } }
+    local wrap_hints = { { "tab_right", "Tab" }, { "accept", "All" }, { "alt", "Remove Wrap" }, { "extra", "Standard" }, { "back", "Done" } }
+    page = {
+        title = weapon_name(weapon.item), note = loadout.name, tabs = #names > 1 and names or nil, tab = 1, hints = hints,
+        rows = function(self)
+            local rows = {}
+            self.hints = names[self.tab] == "Wraps" and wrap_hints or hints
+            if builders[self.tab] ~= nil then
+                builders[self.tab](rows)
+            else
+                rows[1] = { id = "none", label = "Nothing to change on this one", dim = true }
+            end
+            return rows
+        end,
+        on_tab = function(self, dir)
+            if #names > 1 then
+                self.tab = (self.tab - 1 + dir) % #names + 1
+                screen:go(self, dir)
+            end
+        end,
+        on_hover = function(_, picked)
+            shown.count = 0
+            preview(weapon.item, weapon.parts, picked and picked.kind, changes_text(weapon))
+        end,
+        on_alt = function(self)
+            if names[self.tab] == "Wraps" and weapon.parts[info.wrap.slot] ~= nil then
+                set_part(info, weapon.parts, info.wrap, nil)
+                store_soon()
+                self.dirty = true
+                preview(weapon.item, weapon.parts, nil, "Wrap removed")
+            end
+        end,
+        on_extra = function(self)
+            weapon.parts = {}
+            store_soon()
+            self.dirty = true
+            preview(weapon.item, weapon.parts, nil, "Back to standard")
+        end,
+        on_back = function() screen:go(from, -1) end,
+    }
+    screen:go(page, 1)
+end
+
+local function open_add(from, loadout)
+    if catalog == nil then
+        tell("Still reading the weapon list. Try again in a moment.")
+        return
+    end
+    local groups, names, counts = {}, {}, {}
+    for _, entry in ipairs(catalog) do
+        if groups[entry.category] == nil then
+            groups[entry.category] = {}
+        end
+        table.insert(groups[entry.category], entry)
+    end
+    for _, category in ipairs(CATEGORIES) do
+        if groups[category] ~= nil then
+            names[#names + 1] = category
+            counts[#counts + 1] = #groups[category]
+        end
+    end
+    local function find(item)
+        for _, weapon in ipairs(loadout.weapons) do
+            if weapon.item == item then
+                return weapon
+            end
+        end
+        return nil
+    end
+    local page
+    page = {
+        title = "Add Weapon", note = loadout.name, strip = { names = names, counts = counts, at = 1 },
+        hints = { { "tab_right", "Category" }, { "accept", "Add" }, { "btn_rs", "Turn" }, { "back", "Back" } },
+        rows = function(self)
+            local rows = {}
+            for _, entry in ipairs(groups[names[self.strip.at]]) do
+                rows[#rows + 1] = {
+                    id = hex(entry.item), label = entry.name, entry = entry, mark = find(entry.item) ~= nil,
+                    accept = function()
+                        local weapon = find(entry.item)
+                        if weapon == nil then
+                            local same = 0
+                            for _, other in ipairs(loadout.weapons) do
+                                if by_item[other.item] ~= nil and by_item[other.item].kind == entry.kind then
+                                    same = same + 1
+                                end
+                            end
+                            local limit = LIMITS[entry.kind]
+                            if limit ~= nil and same >= limit then
+                                local what = entry.kind == "long" and "long gun" or entry.kind == "hand" and "handgun" or "melee weapon"
+                                tell("You can only carry " .. plural(limit, what) .. ". Remove one from the loadout first.")
+                                return
+                            end
+                            weapon = { item = entry.item, parts = {} }
+                            loadout.weapons[#loadout.weapons + 1] = weapon
+                            store()
+                        end
+                        from.keep = hex(entry.item)
+                        open_workbench(from, loadout, weapon)
+                    end,
+                }
+            end
+            return rows
+        end,
+        on_tab = function(self, dir)
+            self.strip.at = (self.strip.at - 1 + dir) % #names + 1
+            self.last = nil
+            screen:go(self, dir)
+        end,
+        on_hover = function(_, picked)
+            if picked ~= nil then
+                local weapon = find(picked.entry.item)
+                shown.count = 0
+                preview(picked.entry.item, weapon and weapon.parts or {}, nil, picked.entry.category)
+            end
+        end,
+        on_back = function() screen:go(from, -1) end,
+    }
+    screen:go(page, 1)
+end
+
+local function open_editor(from, loadout)
+    local page
+    page = {
+        title = loadout.name, note = "Pick a weapon to customize it",
+        hints = { { "accept", "Customize" }, { "alt", "Remove" }, { "back", "Done" } },
+        rows = function()
+            local rows = {}
+            for _, weapon in ipairs(loadout.weapons) do
+                rows[#rows + 1] = {
+                    id = hex(weapon.item), label = weapon_name(weapon.item), value = changes_text(weapon), weapon = weapon,
+                    accept = function() open_workbench(page, loadout, weapon) end,
+                }
+            end
+            rows[#rows + 1] = { id = "add", label = "Add Weapon", accept = function() open_add(page, loadout) end }
+            return rows
+        end,
+        on_hover = function(_, picked)
+            for i, weapon in ipairs(loadout.weapons) do
+                if picked ~= nil and picked.weapon == weapon then
+                    gun_at[loadout] = i
+                    show_loadout(loadout)
+                end
+            end
+        end,
+        on_alt = function(self, picked)
+            if picked == nil or picked.weapon == nil then
                 return
             end
-            take_snapshot(function(shot)
-                if #main_menu.rows == 0 or not UI.is_open(main_menu) then
-                    main_menu:open()
+            for i, weapon in ipairs(loadout.weapons) do
+                if weapon == picked.weapon then
+                    table.remove(loadout.weapons, i)
+                    break
                 end
-                ask_name("Name this loadout", free_name("Loadout " .. (#loadouts + 1)), nil, function(name)
-                    loadouts[#loadouts + 1] = { name = name, weapons = shot.weapons, hand = shot.hand }
-                    store("Saved \"" .. name .. "\" with " .. plural(#shot.weapons, "weapon") .. ".")
-                    refresh_main()
-                end)
-            end)
-        end, { id = "save" }),
-        UI.action("Build New Loadout", function(shown)
+            end
+            if loadout.hand == picked.weapon.item then
+                loadout.hand = nil
+            end
+            store("Removed " .. weapon_name(picked.weapon.item) .. " from the loadout.")
+            screen:refresh()
+            screen:hover()
+        end,
+        on_back = function()
+            home.keep = loadout
+            screen:go(from, -1)
+        end,
+    }
+    screen:go(page, 1)
+end
+
+local function open_options(loadout)
+    local page
+    local function back()
+        home.keep = loadout
+        screen:go(home, -1)
+    end
+    page = {
+        title = loadout.name, note = plural(#loadout.weapons, "weapon"),
+        rows = function()
+            return {
+                { id = "load", label = "Load", accept = function() start_load(loadout) end },
+                { id = "edit", label = "Customize", accept = function() open_editor(page, loadout) end },
+                { id = "over", label = "Overwrite With Current Gear", accept = function()
+                    ask(page, "Overwrite?", loadout.name .. " will be replaced by what you carry", "Overwrite", function()
+                        take_snapshot(function(shot)
+                            loadout.weapons, loadout.hand = shot.weapons, shot.hand
+                            gun_at[loadout] = 1
+                            store("\"" .. loadout.name .. "\" now has " .. plural(#shot.weapons, "weapon") .. ".")
+                        end)
+                        back()
+                    end)
+                end },
+                { id = "name", label = "Rename", accept = function()
+                    ask_name("Rename loadout", loadout.name, loadout, function(name)
+                        loadout.name, page.title = name, name
+                        store()
+                    end)
+                end },
+                { id = "copy", label = "Duplicate", accept = function()
+                    if is_full() then
+                        return
+                    end
+                    local copy = { name = free_name(string.sub(loadout.name, 1, MAX_NAME - 5) .. " Copy"), weapons = {}, hand = loadout.hand }
+                    for i, weapon in ipairs(loadout.weapons) do
+                        copy.weapons[i] = table.clone(weapon)
+                        copy.weapons[i].parts = table.clone(weapon.parts)
+                    end
+                    loadouts[#loadouts + 1] = copy
+                    store("Copied to \"" .. copy.name .. "\".")
+                    home.keep = copy
+                    screen:go(home, -1)
+                end },
+                { id = "delete", label = "Delete", accept = function()
+                    ask(page, "Delete?", loadout.name .. " will be gone for good", "Delete", function()
+                        for i, entry in ipairs(loadouts) do
+                            if entry == loadout then
+                                table.remove(loadouts, i)
+                                break
+                            end
+                        end
+                        store("Deleted \"" .. loadout.name .. "\".")
+                        home.keep = loadouts[1] or "save"
+                        screen:go(home, -1)
+                    end)
+                end },
+            }
+        end,
+        on_hover = function() show_loadout(loadout) end,
+        on_back = back,
+    }
+    screen:go(page, 1)
+end
+
+local function save_current()
+    if is_full() then
+        return
+    end
+    take_snapshot(function(shot)
+        if not screen.is_open then
+            screen:open()
+        end
+        ask_name("Name this loadout", free_name("Loadout " .. (#loadouts + 1)), nil, function(name)
+            local loadout = { name = name, weapons = shot.weapons, hand = shot.hand }
+            loadouts[#loadouts + 1] = loadout
+            store("Saved \"" .. name .. "\" with " .. plural(#shot.weapons, "weapon") .. ".")
+            home.keep, home.dirty = loadout, true
+            screen:go(home, 0)
+        end)
+    end)
+end
+
+home = {
+    title = "Loadouts", note = "Left and right look at each gun",
+    hints = { { "accept", "Load" }, { "alt", "Options" }, { "btn_rs", "Turn" }, { "back", "Close" } },
+    rows = function()
+        local rows = {}
+        for _, loadout in ipairs(loadouts) do
+            rows[#rows + 1] = {
+                id = loadout, label = loadout.name, value = plural(#loadout.weapons, "weapon"), loadout = loadout,
+                accept = function() start_load(loadout) end,
+                side = #loadout.weapons > 1 and function(_, dir) show_loadout(loadout, dir) end or nil,
+            }
+        end
+        rows[#rows + 1] = { header = true, label = #loadouts .. " of " .. MAX_LOADOUTS .. " used" }
+        rows[#rows + 1] = { id = "save", label = "Save Current Gear", accept = save_current }
+        rows[#rows + 1] = { id = "new", label = "Build New Loadout", accept = function()
             if is_full() then
                 return
             end
@@ -1483,63 +2011,127 @@ local function refresh_main()
                 local loadout = { name = name, weapons = {} }
                 loadouts[#loadouts + 1] = loadout
                 store()
-                open_editor(shown, loadout)
+                open_editor(home, loadout)
             end)
-        end, { id = "new" }),
-        UI.header("Loadouts " .. #loadouts .. " / " .. MAX_LOADOUTS),
-    }
-    for _, loadout in ipairs(loadouts) do
-        rows[#rows + 1] = UI.action(loadout.name, function()
-            start_load(loadout)
-        end, { id = loadout, loadout = loadout, badge = plural(#loadout.weapons, "weapon") })
-    end
-    if #loadouts == 0 then
-        rows[#rows + 1] = UI.info("Nothing saved yet")
-    end
-    rows[#rows + 1] = UI.header("Settings")
-    rows[#rows + 1] = UI.toggle("Temporary Parts", temp_parts, function(on)
-        temp_parts = on
-        temp_proven = false
-        pcall(vise.storage.set, "temp_parts", on and nil or "off")
-        if not on then
-            temporary = {}
+        end }
+        rows[#rows + 1] = { header = true, label = "Settings" }
+        local function toggle()
+            temp_parts = not temp_parts
+            temp_proven = false
+            if temp_parts then -- not "and nil or": that always gives the last one
+                pcall(vise.storage.set, "temp_parts", nil)
+            else
+                pcall(vise.storage.set, "temp_parts", "off")
+            end
+            if not temp_parts then
+                temporary = {}
+            end
+            home.dirty = true
         end
-    end, { id = "temp" })
-    main_menu:set_rows(rows)
-end
+        rows[#rows + 1] = { id = "temp", label = "Fit Parts I Don't Own", value = temp_parts and "On" or "Off", accept = function()
+            if not temp_parts then
+                toggle()
+                tell("Parts are on. Load your loadout again to put them on.", 6)
+                return
+            end
+            -- One wrong press must not strip every loadout of its parts and colours.
+            ask(home, "Turn Parts Off?", "Loadouts would load without their colors and parts", "Turn Off", function()
+                toggle()
+                screen:go(home, -1)
+            end)
+        end }
+        local function change_backdrop(_, dir)
+            View.backdrop = (View.backdrop - 1 + (dir or 1)) % #View.BACKDROPS + 1
+            pcall(vise.storage.set, "background", View.backdrop)
+            home.dirty = true
+        end
+        rows[#rows + 1] = { id = "backdrop", label = "Background", value = View.BACKDROPS[View.backdrop].name,
+            accept = function() change_backdrop(nil, 1) end, side = change_backdrop }
+        local function change_pad(_, dir)
+            pick_pad((pad_at - 1 + (dir or 1)) % #MENU_PADS + 1)
+            pcall(vise.storage.set, "shortcut", pad_at)
+            home.dirty = true
+        end
+        rows[#rows + 1] = { id = "pad", label = "Controller Shortcut", value = pad_name(), accept = function() change_pad(nil, 1) end,
+            side = change_pad }
+        if View.aspect > 1.9 then
+            local function widen()
+                Screen.wide = not Screen.wide
+                pcall(vise.storage.set, "full_width", Screen.wide)
+                View.aspect, View.panel = Screen.layout()
+                home.dirty = true
+            end
+            rows[#rows + 1] = { id = "wide", label = "Ultrawide Layout", value = Screen.wide and "Full Width" or "Centered",
+                accept = widen, side = widen }
+        end
+        return rows
+    end,
+    on_hover = function(_, picked)
+        if picked ~= nil and picked.loadout ~= nil then
+            show_loadout(picked.loadout)
+        end
+    end,
+    on_alt = function(_, picked)
+        if picked ~= nil and picked.loadout ~= nil then
+            open_options(picked.loadout)
+        end
+    end,
+}
 
 local function build_menu()
     local kit = require("ui_kit")
-    main_menu = kit.menu("Weapon Loadouts", {}, {
-        footer = "Enter loads a loadout. Space opens its options.",
-        hints = { { "alt", "Options" } },
-        on_open = function()
-            refresh_main()
-            if catalog == nil then
-                add_job(ensure_catalog)
-            end
-            if temp_crashed then
-                temp_crashed = false
-                tell("Temporary parts are off: the game closed while they were tried.", 8)
-            end
-        end,
-        on_key = function(shown, action, row)
-            if action == "alt" and row ~= nil and row.loadout ~= nil then
-                open_options(shown, row.loadout)
-            end
-        end,
-    })
-    kit.mods_pad = nil -- no controller buttons: LB + RB belongs to the weapon wheel
-    kit.register("Weapon Loadouts", main_menu, { desc = "Save, build and load weapon loadouts." })
+    local ok, wide = pcall(vise.storage.get, "full_width")
+    Screen.wide = not (ok and wide == false)
+    screen = Screen.new(kit)
+    screen.info = screen_info
+    screen.on_input = preview_tick
+    screen.on_opened = function()
+        View.aspect, View.panel = Screen.layout()
+        View.open()
+        shown.item = nil
+        -- Always start on a loadout, the last one looked at, so a gun is on the screen at once.
+        if screen.page == home then
+            local last = screen:row()
+            home.last = last and last.id
+        end
+        if type(home.last) ~= "table" then
+            home.last = nil
+        end
+        screen.page = nil
+        screen:go(home, 0)
+        if catalog == nil then
+            add_job(ensure_catalog)
+        end
+        if temp_crashed then
+            temp_crashed = false
+            tell("Parts you don't own are off: the game closed while they were tried.", 8)
+        end
+    end
+    screen.on_closed = function()
+        View.close()
+        shown.item, show_at = nil, nil
+        if save_at ~= nil then
+            store()
+        end
+    end
+    local known, look = pcall(vise.storage.get, "background")
+    View.backdrop = known and type(look) == "number" and View.BACKDROPS[look] ~= nil and look or 1
+    local got, at = pcall(vise.storage.get, "shortcut")
+    pick_pad(got and type(at) == "number" and MENU_PADS[at] ~= nil and at or 1)
+    kit.mods_pad = nil -- no controller buttons for the Mods list: LB + RB belongs to the weapon wheel
+    kit.register("Weapon Loadouts", screen, { desc = "Save, build and load weapon loadouts." })
     kit.open_with(function()
         if is_typing() then
             return -- a name is being typed
         elseif kit.busy() then
             kit.close_all()
         else
-            main_menu:open()
+            screen:open()
         end
-    end, { key = MENU_KEY, pad = MENU_PAD })
+    end, { key = MENU_KEY, pad = menu_pad })
+    kit.open_with(function()
+        shared_at = vise.perf.now_ms()
+    end, { pad = SHARED_PAD })
     UI = kit
 end
 
@@ -1550,13 +2142,101 @@ end
 read_loadouts()
 read_temp_setting()
 
+-- On an ultrawide screen the menu is drawn here (see lib/weapon_loadouts_screen.luau). Closed, it returns at once.
+pcall(vise.ui.on_hud, function()
+    Screen.paint()
+end)
+
+-- A page in VISE's own menu: Extensions & Custom Menus > Weapon Loadouts.
+local Bridge = nil
+local open_wanted = false
+local listed, last_click, next_poll = nil, nil, 0
+
+pcall(vise.ui.on_menu, function()
+    vise_menu_at = vise.perf.now_ms() -- called only while VISE's menu is open
+end)
+
+local function list_in_vise()
+    local names = {}
+    for i, loadout in ipairs(loadouts) do
+        names[i] = loadout.name
+    end
+    local now = table.concat(names, "\n")
+    if now == listed then
+        return
+    end
+    listed = now
+    local items = { { id = "open", type = "action", label = "Open Weapon Loadouts",
+        description = "Build, preview and load your loadouts. Opens as soon as this menu is closed." } }
+    for i, name in ipairs(names) do
+        items[i + 1] = { id = "load_" .. i, type = "action", label = "Load: " .. name, description = "Swap your weapons for this loadout." }
+    end
+    vise.menu.sync(Bridge.encode_json({ menus = { { id = "weapon_loadouts", title = "Weapon Loadouts",
+        description = "Your weapon loadouts, with a live preview.", items = items } } }))
+end
+
+local function start_vise_page()
+    Bridge = require("menu_bridge")
+    last_click = vise.menu.poll_cmd() -- an old click must not count again
+    list_in_vise()
+end
+
+local function vise_page_tick()
+    if clock >= next_poll then
+        next_poll = clock + 0.15
+        list_in_vise()
+        local raw = vise.menu.poll_cmd()
+        if type(raw) == "string" and raw ~= "" and raw ~= last_click then
+            last_click = raw
+            local click = Bridge.parse_command(raw)
+            if click ~= nil and click.menu_id == "weapon_loadouts" then
+                local at = tonumber(string.match(click.item_id, "^load_(%d+)$"))
+                if click.item_id == "open" then
+                    open_wanted = true
+                elseif at ~= nil and loadouts[at] ~= nil and #jobs == 0 then
+                    start_load(loadouts[at])
+                end
+            end
+        end
+    end
+end
+
+-- Only one of the two menus is open at a time.
+local function menus_tick()
+    local now = vise.perf.now_ms()
+    local theirs = now - vise_menu_at < 250
+    if theirs then
+        shared_at = nil
+        if screen.is_open and not is_typing() then
+            UI.close_all()
+        end
+    elseif open_wanted then
+        open_wanted = false
+        if not UI.busy() then
+            screen:open()
+        end
+    elseif shared_at ~= nil and now - shared_at > 300 then
+        shared_at = nil
+        if not UI.busy() then
+            screen:open()
+        elseif screen.is_open and not is_typing() then
+            UI.close_all()
+        end
+    end
+end
+
 local menu_ok, menu_problem = pcall(build_menu)
 if not menu_ok then
     log("no menu: " .. tostring(menu_problem))
 end
+local page_ok, page_problem = pcall(start_vise_page)
+if not page_ok then
+    Bridge = nil
+    log("no page in VISE's menu: " .. tostring(page_problem))
+end
 
 -- Menu. With the menu closed this only looks at the hotkey.
-local next_check = 0
+local next_check, next_look = 0, 0
 vise.on_tick(function(dt)
     clock = clock + dt
     if UI == nil then
@@ -1565,18 +2245,50 @@ vise.on_tick(function(dt)
     local ok, problem = pcall(UI.tick, dt)
     if not ok then
         UI = nil
+        pcall(View.close)
         log("menu stopped: " .. tostring(problem))
         return
     end
     if keyboard ~= nil and not UI.is_open(keyboard) then
         keyboard = nil
     end
-    if UI.busy() and vise.native.available() then
-        for _, control in ipairs(EXTRA_BLOCK) do
-            call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, control, false)
+    if keyboard ~= nil then
+        typed_until = clock + 0.4 -- a moment longer: Esc and Enter are still down when it closes
+    elseif typed_until > clock and (vise.input.is_down("ESCAPE") or vise.input.is_down("RETURN")) then
+        typed_until = clock + 0.4
+    end
+    if Bridge ~= nil then
+        ok, problem = pcall(vise_page_tick)
+        if not ok then
+            Bridge = nil
+            log("VISE menu page stopped: " .. tostring(problem))
         end
     end
-    if next(temporary) ~= nil and #jobs == 0 and clock >= next_check then
+    menus_tick()
+    if vise.native.available() then
+        View.tick(dt)
+        if UI.busy() then
+            for _, control in ipairs(EXTRA_BLOCK) do
+                call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, control, false)
+            end
+        end
+        if typed_until > clock then
+            for _, control in ipairs(TYPING_BLOCK) do
+                call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, control, false)
+            end
+        end
+    end
+    if save_at ~= nil and clock >= save_at then
+        store()
+    end
+    if screen.is_open and clock >= next_look then
+        next_look = clock + 0.5
+        local ped = player()
+        if ped ~= nil and call("ENTITY::IS_ENTITY_DEAD", "h->b", ped) == true then
+            UI.close_all()
+        end
+    end
+    if next(temporary) ~= nil and #jobs == 0 and not screen.is_open and clock >= next_check then
         next_check = clock + 0.5
         keep_temporary()
     end
@@ -1597,11 +2309,15 @@ vise.on_tick(function()
     end
 end)
 
-vise.on_unload(function()
+vise.on_unload(function(reason)
     if UI ~= nil then
         pcall(UI.close_all)
+    end
+    if reason ~= "shutdown" then
+        pcall(View.close)
     end
     jobs, temporary = {}, {}
 end)
 
-log("v1.0 loaded, " .. plural(#loadouts, "loadout") .. ", menu " .. MENU_KEY)
+log("v2.5 loaded, " .. plural(#loadouts, "loadout") .. ", menu " .. MENU_KEY
+    .. (UI ~= nil and " or " .. table.concat(menu_pad, " + ") or ""))
