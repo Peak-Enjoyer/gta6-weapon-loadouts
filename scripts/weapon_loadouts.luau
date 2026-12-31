@@ -1,7 +1,7 @@
--- IVY v3.0: weapon loadouts and clothes in one menu
+-- IVY v3.6: weapon loadouts and clothes in one menu
 -- For LMB 0.9.1 + VISE 1.2.1 (game build 1.0.2.1). Offline story mode only.
 --
--- Open and close: F6, or RB + D-pad right on the controller. Pick Weapon Loadouts or Clothes.
+-- Open and close: F6, or RB + D-pad right on the controller. Pick Weapon Loadouts, Clothes or another mod.
 --   Up / down, W / S     move              Left / right, A / D   change a part or a colour, next gun
 --   A / Enter            choose, wear      B / Backspace / Esc   back
 --   X / Space            options, take off Y / F                 standard parts, other style
@@ -11,8 +11,8 @@
 -- Loadouts and outfits are saved in scripts/.data/weapon_loadouts.json (VISE writes it, one file per
 -- script, named after the script: keep this file's name or the saved ones are not found).
 -- Needs these files in scripts/lib: weapon_loadouts_data, weapon_loadouts_view, weapon_loadouts_screen,
--- wardrobe_data, wardrobe_dress, wardrobe_view, wardrobe_pages.
--- To remove the mod, delete this file and those seven.
+-- weapon_loadouts_own, wardrobe_data, wardrobe_dress, wardrobe_view, wardrobe_pages, wardrobe_keep, wardrobe_more, wardrobe_lenders.
+-- To remove the mod, delete this file and those eight.
 
 ---------------------------------------------------------------------------
 -- Settings you can change
@@ -25,7 +25,7 @@ local MENU_PADS = { { "RB", "DPAD_RIGHT" }, { "LB", "DPAD_DOWN" }, { "LB", "DPAD
 local MAX_LOADOUTS = 10
 local MAX_NAME = 24             -- longest loadout name
 local LIMITS = { long = 2, hand = 2, melee = 1 } -- what the game lets you carry
-local ALLOW_IN_MISSIONS = false -- missions have an inventory of their own: loading there is risky
+local ALLOW_IN_MISSIONS = true -- missions have an inventory of their own: a gun the mission gave can get lost
 
 ---------------------------------------------------------------------------
 -- Fixed values
@@ -33,6 +33,7 @@ local ALLOW_IN_MISSIONS = false -- missions have an inventory of their own: load
 
 local Data = require("weapon_loadouts_data")
 local View = require("weapon_loadouts_view")
+local Own = require("weapon_loadouts_own")
 
 local FRAME_BUDGET_MS = 1.5     -- most time a job may use per frame
 local WEAPON_LOCKER = 0x7A2BBA25
@@ -321,8 +322,8 @@ end
 ---------------------------------------------------------------------------
 -- Temporary parts: on, off, or being tried for the first time
 ---------------------------------------------------------------------------
--- VISE cannot add a part you do not own to your inventory. Such parts are put on the gun in your
--- hands with _ADD_WEAPON_OBJECT_COMPONENTS instead. They last until the gun is put away for good.
+-- Parts you do not own are added to your inventory (weapon_loadouts_own.luau). What the game refuses
+-- there is put on the gun in your hands with _ADD_WEAPON_OBJECT_COMPONENTS instead. They last until the gun is put away for good.
 -- If the game ever closes during the first try, this switches itself off.
 
 local temp_parts = true
@@ -438,6 +439,7 @@ local function parse(record)
         parent = buffer.readstring(record, 0x14, 16),
         slot = buffer.readu32(record, 0x24),
         fitted = buffer.readu8(record, 0x28) ~= 0,
+        amount = math.clamp(buffer.readu32(record, 0x30), 1, 9999),
         children = math.min(buffer.readu32(record, 0x38), 512),
     }
 end
@@ -563,18 +565,18 @@ local function find_locker(ped, inv, items)
     return nil
 end
 
--- The record of a carried gun: the one in the hands, else one that is on the body only, else an
--- owned one that is marked as equipped, else any owned one.
+-- The record of a carried gun: the one in the hands, else one that is on the body only, else one this
+-- mod gave, else any owned one. Never one that lies in a trunk.
 local function record_for(records, item, held)
     local best, best_rank = nil, 0
     for _, record in ipairs(records or {}) do
-        if record.item == item then
+        if record.item == item and record.slot ~= Own.TRUNK_SLOT then
             local rank = 1
             if record.id == held then
                 rank = 4
             elseif SLOT_BODY[record.slot] then
                 rank = 3
-            elseif record.slot == SLOT_OWNED and record.fitted then
+            elseif Own.gave(record) then
                 rank = 2
             end
             if rank > best_rank then
@@ -582,7 +584,7 @@ local function record_for(records, item, held)
             end
         end
     end
-    return best
+    return best, best_rank
 end
 
 -- All parts under a gun. `live` is true when the part and everything above it is fitted.
@@ -712,6 +714,25 @@ local function take_in_hand(ped, item)
     end)
 end
 
+-- Like record_for, but certain: with two owned ones of a kind (one still in the locker), the carried
+-- one is the one that comes into the hands.
+local function carried_record(ped, records, item)
+    local record, rank = record_for(records, item, held_id(ped))
+    if rank > 2 then
+        return record
+    end
+    local count = 0
+    for _, other in ipairs(records or {}) do
+        if other.item == item and other.slot ~= Own.TRUNK_SLOT then
+            count = count + 1
+        end
+    end
+    if count > 1 and take_in_hand(ped, item) then
+        record = record_for(records, item, held_id(ped))
+    end
+    return record
+end
+
 -- Gives how many of the parts the game confirms.
 local function add_temporary(ped, weapon, id, parts)
     if not temp_parts or not take_in_hand(ped, weapon.item) then
@@ -795,7 +816,7 @@ local function snapshot()
     end
     local inv = inventory_of(ped)
     local records = inv ~= nil and find_locker(ped, inv, items) or nil
-    local held = held_id(ped)
+    local hand = held_item(ped)
     local weapons, unread = {}, 0
     for _, item in ipairs(items) do
         local weapon = { item = item, parts = {} }
@@ -803,7 +824,7 @@ local function snapshot()
         if kind ~= nil then
             weapon.ammo = call("WEAPON::GET_PED_AMMO_BY_TYPE", "h,u32->i32", ped, kind)
         end
-        local record = record_for(records, item, held)
+        local record = carried_record(ped, records, item)
         if record == nil then
             unread = unread + 1
         else
@@ -827,9 +848,10 @@ local function snapshot()
         end
         weapons[#weapons + 1] = weapon
     end
-    local hand = held_item(ped)
     if by_item[hand] == nil then
         hand = nil
+    elseif held_item(ped) ~= hand then
+        take_in_hand(ped, hand)
     end
     return { weapons = weapons, hand = hand, unread = unread }
 end
@@ -851,34 +873,49 @@ local function not_now(ped)
     return nil
 end
 
+-- Deletes a gun that is on the body only, or one this mod gave. Grenades are used up anyway.
+local function throw_away(ped, inv, record)
+    if not SLOT_BODY[record.slot] and by_item[record.item].kind ~= "thrown" and not Own.release(inv, record) then
+        return false
+    end
+    call("WEAPON::_REMOVE_WEAPON_FROM_PED_BY_GUID", "h,buf,u32->i32", ped, id_buffer(record.id), REMOVE_REASON)
+    Own.forget(record.id)
+    return true
+end
+
 -- Takes away every carried weapon that is not in `wanted`. A gun the character owns goes back to
--- the weapon locker with its parts. One that is on the body only is deleted, as the game does.
+-- the weapon locker with its parts. One that is on the body only is deleted, as the game does, and so
+-- is one this mod gave: the loadout can always give it again. What lies in a trunk is never touched.
 -- Owned guns are put away by type (long gun, handgun, melee) and the game picks which one. If it
 -- picks a wanted one, that one is safe in the locker and load_loadout gives a copy of it instead.
 local function clear_others(ped, inv, wanted)
     local stuck = {}
-    for _ = 1, 16 do
+    for _ = 1, 24 do
         local items = carried_items(ped)
-        local extra = nil
-        for _, item in ipairs(items) do
+        local records = nil
+        local extra, record, by_id = nil, nil, false
+        for _, item in ipairs(items) do -- first what can be deleted by its id, so by type hits less
             if not wanted[item] and not stuck[item] then
-                extra = item
-                break
+                records = records or find_locker(ped, inv, items) or {}
+                local found = carried_record(ped, records, item)
+                local sure = found ~= nil and (SLOT_BODY[found.slot] or by_item[item].kind == "thrown" or Own.gave(found))
+                if extra == nil or sure then
+                    extra, record, by_id = item, found, sure
+                end
+                if sure then
+                    break
+                end
             end
         end
         if extra == nil then
             break
         end
-        local record = record_for(find_locker(ped, inv, items), extra, held_id(ped))
         local kind = by_item[extra].kind
-        local asked = true
-        if record ~= nil and (SLOT_BODY[record.slot] or kind == "thrown") then
-            call("WEAPON::_REMOVE_WEAPON_FROM_PED_BY_GUID", "h,buf,u32->i32", ped, id_buffer(record.id), REMOVE_REASON)
-        elseif kind ~= "thrown" then
+        local asked = by_id and throw_away(ped, inv, record)
+        if not asked and kind ~= "thrown" then
             local class = kind == "long" and 3 or kind == "hand" and 2 or 1
             call("WEAPON::_REMOVE_PED_WEAPONS_OF_TYPE", "h,i32,u64->", ped, class, 0)
-        else
-            asked = false
+            asked = true
         end
         if not asked or not wait_until(1.5, function()
             return #carried_items(ped) < #items
@@ -888,6 +925,28 @@ local function clear_others(ped, inv, wanted)
         end
     end
     return next(stuck) == nil
+end
+
+-- A paint slot takes one paint for good. So a carried gun with another paint than the loadout's is
+-- exchanged for a fresh one, but only one this mod gave or one that is on the body only.
+local function clear_repainted(ped, inv, weapons)
+    if not temp_parts or not Own.ready() then
+        return
+    end
+    local records = nil
+    for _, weapon in ipairs(weapons) do
+        local info = next(weapon.parts) ~= nil and carries(ped, weapon.item) and Data.weapon(weapon.item) or nil
+        if info ~= nil then
+            records = records or find_locker(ped, inv, carried_items(ped)) or {}
+            local record = carried_record(ped, records, weapon.item)
+            if record ~= nil and (SLOT_BODY[record.slot] or Own.gave(record)) and Own.clash(inv, record.id, info, weapon.parts)
+                and throw_away(ped, inv, record) then
+                wait_until(1.5, function()
+                    return not carries(ped, weapon.item)
+                end)
+            end
+        end
+    end
 end
 
 local function give(ped, item)
@@ -1009,6 +1068,7 @@ local function load_loadout(loadout)
     end
 
     local cleared = clear_others(ped, inv, wanted)
+    clear_repainted(ped, inv, weapons)
     local ready = {}
     for _, weapon in ipairs(weapons) do
         if give(ped, weapon.item) then
@@ -1031,9 +1091,8 @@ local function load_loadout(loadout)
         end
         return true
     end)
-    local held = held_id(ped)
     for _, weapon in ipairs(ready) do
-        local record = record_for(records, weapon.item, held)
+        local record = carried_record(ped, records, weapon.item)
         ids[weapon.item] = record ~= nil and record.id or nil
     end
 
@@ -1047,32 +1106,70 @@ local function load_loadout(loadout)
         end
     end
 
-    local temporary_count, missing_count = 0, 0
+    -- First everything that goes into the inventory: this needs no gun in the hands.
+    local temporary_count, missing_count, booked_count, kept_count = 0, 0, 0, 0
+    local todo = {}
     for _, weapon in ipairs(ready) do
         local id = ids[weapon.item]
         if id ~= nil then
             temporary[id] = nil
             local changed, missing = fit_parts(inv, id, weapon)
-            if changed > 0 and held_item(ped) == weapon.item then
-                -- Put away and drawn again, so the gun is built with its new parts.
-                call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", ped, UNARMED, true, 0, false, false, 0)
-                pause(100)
-            end
-            local n = count_keys(missing)
-            if n > 0 then
-                local added = add_temporary(ped, weapon, id, missing)
-                temporary_count = temporary_count + added
-                missing_count = missing_count + n - added
-                for slot, part in pairs(missing) do
-                    if temporary[id] == nil or temporary[id].parts[slot] == nil then
-                        log(string.format("%s: part %s for slot %s is not on the gun",
-                            weapon_name(weapon.item), hex(part), hex(slot)))
-                    end
+            local booked, count = {}, 0
+            if temp_parts then
+                booked, count = Own.book(inv, id, Data.weapon(weapon.item), missing)
+                if by_item[weapon.item].kind ~= "thrown" and Own.keep(inv, id) then
+                    kept_count = kept_count + 1
                 end
+            end
+            booked_count = booked_count + count
+            if changed + count > 0 or next(missing) ~= nil then
+                todo[#todo + 1] = { weapon = weapon, id = id, missing = missing, booked = booked }
             end
         else
             missing_count = missing_count + count_keys(weapon.parts)
         end
+    end
+    Own.save()
+
+    -- Then each changed gun is drawn once, so the game builds it with its new parts.
+    for _, entry in ipairs(todo) do
+        local weapon, id, missing = entry.weapon, entry.id, entry.missing
+        if held_item(ped) == weapon.item then
+            call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", ped, UNARMED, true, 0, false, false, 0)
+            pause(100)
+        end
+        if next(entry.booked) ~= nil and take_in_hand(ped, weapon.item) then
+            local unseen = {}
+            wait_until(0.5, function()
+                local object = gun_object(ped)
+                unseen = {}
+                for slot, part in pairs(entry.booked) do
+                    if object == nil or not is_on(object, part) then
+                        unseen[slot] = part
+                    end
+                end
+                return next(unseen) == nil
+            end)
+            for slot, part in pairs(unseen) do -- yours, but the game does not show it: helped for now
+                missing[slot] = part
+                booked_count = booked_count - 1
+            end
+        end
+        local n = count_keys(missing)
+        if n > 0 then
+            local added = add_temporary(ped, weapon, id, missing)
+            temporary_count = temporary_count + added
+            missing_count = missing_count + n - added
+            for slot, part in pairs(missing) do
+                if temporary[id] == nil or temporary[id].parts[slot] == nil then
+                    log(string.format("%s: part %s for slot %s is not on the gun",
+                        weapon_name(weapon.item), hex(part), hex(slot)))
+                end
+            end
+        end
+    end
+    if kept_count > 0 then
+        log(plural(kept_count, "gun") .. " made yours to keep")
     end
 
     set_ammo(ped, inv, ready, ids)
@@ -1091,6 +1188,9 @@ local function load_loadout(loadout)
     end
     if not cleared then
         text = text .. " Some old weapons could not be removed."
+    end
+    if booked_count > 0 then
+        text = text .. " " .. plural(booked_count, "new part") .. " added, yours to keep."
     end
     if temporary_count > 0 then
         text = text .. " " .. plural(temporary_count, "part") .. " fitted for now."
@@ -2161,6 +2261,68 @@ home = {
     end,
 }
 
+-- Other mods with a page here, such as Gunpoint Orders and Melee Moves. Each keeps its settings
+-- itself and offers "<mod>.title", "<mod>.rows" and "<mod>.change"; a new one shows up by itself.
+local mods = { pages = {} }
+
+function mods.ask(name, ...)
+    local ok, a, b, c = pcall(vise.exports.call, name, ...)
+    if not ok then
+        log(name .. ": " .. tostring(a))
+        return nil
+    end
+    return a, b, c
+end
+
+function mods.page(id, title, note)
+    local page = mods.pages[id] or { hints = { { "accept", "Choose" }, { "back", "Back" } } }
+    mods.pages[id] = page
+    page.title, page.note = title, note
+    function page.rows()
+        local rows = mods.ask(id .. ".rows")
+        if type(rows) ~= "table" then
+            return { { id = "none", label = "Not available", dim = true } }
+        end
+        for _, row in ipairs(rows) do
+            if not row.header and not row.info then
+                local row_id, close = row.id, row.close
+                local function change(dir, around)
+                    if close then
+                        screen:close()
+                    end
+                    mods.ask(id .. ".change", row_id, dir, around)
+                    page.dirty = true
+                end
+                row.accept = function() change(1, true) end
+                if not row.once then
+                    row.side = function(_, dir) change(dir, false) end
+                end
+            end
+        end
+        return rows
+    end
+    function page.on_back()
+        hub.keep = id
+        screen:go(hub, -1)
+    end
+    return page
+end
+
+-- Their rows on the first page.
+function mods.add(rows)
+    local ok, names = pcall(vise.exports.list)
+    for _, name in ipairs(ok and names or {}) do
+        local id = string.match(name, "^(.+)%.title$")
+        if id ~= nil and vise.exports.has(id .. ".rows") and vise.exports.has(id .. ".change") then
+            local title, note, state = mods.ask(name)
+            if type(title) == "string" then
+                rows[#rows + 1] = { id = id, label = title, value = state,
+                    accept = function() screen:go(mods.page(id, title, note), 1) end }
+            end
+        end
+    end
+end
+
 -- The page the shortcut opens.
 hub = {
     title = "IVY", note = "Pick a menu",
@@ -2176,8 +2338,9 @@ hub = {
                         tell("The clothes could not be started. See vise.log.")
                     end
                 end },
-            { header = true, label = "Settings" },
         }
+        mods.add(rows)
+        rows[#rows + 1] = { header = true, label = "Settings" }
         local function change_pad(_, dir)
             pick_pad((pad_at - 1 + (dir or 1)) % #MENU_PADS + 1)
             pcall(vise.storage.set, "shortcut", pad_at)
@@ -2251,6 +2414,7 @@ end
 
 read_loadouts()
 read_temp_setting()
+Own.start({ read = read_record, children = read_children, wait_until = wait_until })
 
 local clothes_ok, clothes_problem = pcall(function()
     local made = require("wardrobe_pages")({
@@ -2432,9 +2596,14 @@ vise.on_tick(function(dt)
             UI.close_all()
         end
     end
-    if next(temporary) ~= nil and #jobs == 0 and not screen.is_open and clock >= next_check then
+    if #jobs == 0 and not screen.is_open and clock >= next_check and (next(temporary) ~= nil or Own.any()) then
         next_check = clock + 0.5
         keep_temporary()
+        local ped = player()
+        local inv = ped ~= nil and inventory_of(ped) or nil
+        if inv ~= nil then
+            Own.watch(inv, held_id(ped))
+        end
     end
 end)
 
@@ -2453,6 +2622,11 @@ vise.on_tick(function()
     end
 end)
 
+-- Other mods leave the buttons alone while this menu is open.
+pcall(vise.exports.provide, "ivy.busy", function()
+    return UI ~= nil and UI.busy() == true
+end)
+
 vise.on_unload(function(reason)
     if UI ~= nil then
         pcall(UI.close_all)
@@ -2466,5 +2640,5 @@ vise.on_unload(function(reason)
     jobs, temporary = {}, {}
 end)
 
-log("v3.0 loaded, " .. plural(#loadouts, "loadout") .. ", " .. plural(Wardrobe ~= nil and #Wardrobe.outfits or 0, "outfit") .. ", menu " .. MENU_KEY
+log("v3.6 loaded, " .. plural(#loadouts, "loadout") .. ", " .. plural(Wardrobe ~= nil and #Wardrobe.outfits or 0, "outfit") .. ", menu " .. MENU_KEY
     .. (UI ~= nil and " or " .. table.concat(menu_pad, " + ") or ""))

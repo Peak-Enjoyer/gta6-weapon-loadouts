@@ -14,6 +14,7 @@
 local View = {}
 
 local HEIGHT = 40              -- metres above the player
+local DRESS_TIME = 0.7         -- seconds a gun with your own parts waits out of the picture: they load late
 local MIN_FREE_MB = 70         -- below this much free game memory there is no preview
 local ROT_ORDER = 2
 local SCRIPTED_CAMERA = vise.joaat("DEFAULT_SCRIPTED_CAMERA")
@@ -78,6 +79,8 @@ local rendering = false
 
 local holder, request, request_age = nil, nil, 0
 local gun = nil                -- { object, item, parts = { [slot] = item }, center, size }
+local coming = nil             -- the next gun, waiting behind the camera until its parts are loaded
+local coming_at = 0
 local wanted = nil             -- { item, parts, slots }
 local ask_age, ask_total = 0, 0
 local failed = {}              -- weapons the game would not show
@@ -211,18 +214,38 @@ local function standard(slot)
     return nil
 end
 
-local function dress(everything)
+-- Gives how many parts were changed.
+local function dress(it, everything)
+    local changed = 0
     for _, slot in ipairs(wanted.slots or {}) do
         local goal = wanted.parts[slot.slot] or standard(slot)
         if everything then
-            gun.parts[slot.slot] = View.part_in(gun.object, slot)
+            it.parts[slot.slot] = View.part_in(it.object, slot)
         end
-        local now = gun.parts[slot.slot]
+        local now = it.parts[slot.slot]
         if goal ~= now then
-            View.swap(gun.object, now, goal)
-            gun.parts[slot.slot] = goal
+            View.swap(it.object, now, goal)
+            it.parts[slot.slot] = goal
+            changed = changed + 1
         end
     end
+    return changed
+end
+
+local function drop_coming()
+    if coming ~= nil then
+        delete(coming.object)
+        coming = nil
+    end
+end
+
+local function show_coming()
+    local old = gun
+    gun, coming = coming, nil
+    if old ~= nil then
+        delete(old.object)
+    end
+    pop = 1
 end
 
 local function measure(object)
@@ -266,14 +289,16 @@ local function take_gun(dt)
         call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", object, true)
         call("ENTITY::SET_ENTITY_COLLISION", "h,b,b,b->", object, false, false, false)
         call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", object, true, true)
-        local old = gun
         local axis, center, size = measure(object)
-        gun = { object = object, item = item, parts = {}, axis = axis, center = center, size = size }
-        dress(true)
-        if old ~= nil then
-            delete(old.object)
+        coming = { object = object, item = item, parts = {}, axis = axis, center = center, size = size }
+        if dress(coming, true) == 0 then
+            show_coming()
+            return
         end
-        pop = 1
+        -- The gun before this one stays in the picture until then.
+        coming_at = clock + DRESS_TIME
+        local x, y, z = place(0, -4, 0)
+        call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", object, x, y, z, false, false, false, 0.0)
         return
     end
     if ask_total > 5 then
@@ -583,6 +608,7 @@ function View.close()
         call("CAMERA::DESTROY_CAM", "i32,b->", camera, false)
         camera = nil
     end
+    drop_coming()
     if gun ~= nil then
         delete(gun.object)
         gun = nil
@@ -615,7 +641,10 @@ function View.show(item, parts, slots)
     end
     wanted = { item = item, parts = parts or {}, slots = slots or {} }
     if gun ~= nil and gun.item == item and exists(gun.object) then
-        dress(false)
+        drop_coming()
+        dress(gun, false)
+    elseif coming ~= nil and coming.item == item and exists(coming.object) then
+        dress(coming, false)
     end
 end
 
@@ -686,9 +715,18 @@ function View.tick(dt)
     if gun ~= nil and not exists(gun.object) then
         gun = nil
     end
+    if coming ~= nil then
+        if not exists(coming.object) then
+            coming = nil
+        elseif wanted == nil or wanted.item ~= coming.item then
+            drop_coming()
+        elseif clock >= coming_at then
+            show_coming()
+        end
+    end
     if holder == nil then
         take_holder(dt)
-    elseif wanted ~= nil and not failed[wanted.item] and (gun == nil or gun.item ~= wanted.item) then
+    elseif coming == nil and wanted ~= nil and not failed[wanted.item] and (gun == nil or gun.item ~= wanted.item) then
         take_gun(dt)
     end
     if gun ~= nil then
